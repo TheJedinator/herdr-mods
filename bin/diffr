@@ -1,0 +1,203 @@
+#!/bin/sh
+# diffr: open the diffr review pane beside the agent's pane in Herdr. `diffr --help` for usage.
+set -eu
+usage() { cat <<'EOF'
+diffr: review plans and code beside your agent, in Herdr
+
+Plans and docs
+  diffr <file>              the whole file; each round marks what changed since your last submit
+
+Code
+  diffr                     the current branch (and its stack) vs main, uncommitted included
+  diffr --uncommitted       only what isn't committed yet
+  diffr <branch>            a branch, in whichever repo under $DIFFR_REPOS has it
+  diffr <repo> [<branch>]   a repo by folder name under $DIFFR_REPOS (default ~/Documents) or path
+  diffr <pr url>            a GitHub PR, fetched, not checked out (or: diffr <repo> '#123')
+
+Options
+  --keep                    leave this agent's previous diffr open (by default a new one replaces it)
+  --base <ref>              compare against this instead of main (a PR: its base branch)
+  --base-sha <sha>          a PR's base commit, when its branch is gone or gh can't read it
+  --title <text>, --url <url>   a PR's details when gh can't read them
+
+Threads (for agents)
+  diffr reply <thread> <text> [--as <name>] [--repo <dir>]   answer in a thread (name: $DIFFR_AGENT, default Agent)
+  diffr resolve|reopen <thread> [--repo <dir>]
+EOF
+}
+repos=${DIFFR_REPOS:-$HOME/Documents}
+case "${1:-}" in reply|resolve|reopen)
+  exec python3 - "$repos" "$@" <<'PY'
+import glob, json, os, subprocess, sys, tempfile, time
+repos, cmd, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+who, repo, resolve, rest = (os.environ.get("DIFFR_AGENT") or "Agent"), None, cmd == "resolve", []
+while args:
+    a = args.pop(0)
+    if a == "--as": who = args.pop(0)
+    elif a == "--repo": repo = args.pop(0)
+    elif a == "--resolve": resolve = True
+    else: rest.append(a)
+if not rest or (cmd == "reply" and len(rest) < 2): sys.exit(f"usage: diffr {cmd} <thread>{' <text>' if cmd == 'reply' else ''}")
+tid, text = rest[0], " ".join(rest[1:]).strip()
+def common(d):
+    r = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+dirs = [repo] if repo else ["."] + [os.path.join(repos, d) for d in sorted(os.listdir(repos)) if os.path.isdir(os.path.join(repos, d))]
+state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "diffr", "files")
+def files():
+    for d in dirs:
+        g = common(d)
+        if g: yield os.path.join(g, "diffr", "threads.json")
+    # A file reviewed on its own (`diffr <file>`) keeps its threads in diffr's state folder.
+    if not repo: yield from sorted(glob.glob(os.path.join(state, "*", "threads.json")))
+def change(data):
+    t = next((t for t in data.get("threads", []) if t.get("id") == tid), None)
+    if not t: return None
+    if cmd == "reply":
+        # Before any unsent draft of the person's, so their draft stays the last message.
+        msgs, i = t["messages"], len(t["messages"])
+        while i > 0 and msgs[i - 1].get("pending"): i -= 1
+        msgs.insert(i, {"who": who, "text": text, "at": int(time.time() * 1000)})
+    t["resolved"] = resolve or (t.get("resolved", False) if cmd == "reply" else False)
+    return t
+for f in files():
+    if not os.path.exists(f): continue
+    for attempt in range(10):
+        raw = open(f).read()
+        data = json.loads(raw)
+        t = change(data)
+        if not t: break
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f))
+        with os.fdopen(fd, "w") as out: out.write(json.dumps(data, indent=2) + "\n")
+        # Replace only if nobody (the pane) wrote since the read; else start again.
+        if open(f).read() != raw: os.unlink(tmp); time.sleep(0.05); continue
+        os.replace(tmp, f)
+        where = t.get("path") or "General"
+        if t.get("from"): where += f":{t['from'].get('number')}"
+        print(f"diffr: { {'reply': 'replied in', 'resolve': 'resolved', 'reopen': 'reopened'}[cmd] } {tid} ({where}){' and resolved it' if cmd == 'reply' and resolve else ''}")
+        sys.exit(0)
+    else:
+        sys.exit(f"diffr: {f} kept changing; try again")
+sys.exit(f"diffr: no thread {tid}" + (f" in {repo}" if repo else f" here or under {repos}"))
+PY
+;; esac
+# Splits the pane of the terminal that ran this (the agent's), not whichever is focused, with these props;
+# replaces the diffr that agent opened before, unless --keep. The new one is what the next replaces.
+open_pane() {
+  pane=""
+  [ -z "${HC_TERMINAL_ID:-}" ] || pane=$(herdr-app ls 2>/dev/null | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+print(next((t["pane"] for s in d["spaces"] for tb in s["tabs"] for t in tb["terminals"] if t["terminal"] == sys.argv[1]), ""))' "$HC_TERMINAL_ID" 2>/dev/null || true)
+  split=$(python3 -c 'import json,sys
+split = {"direction": "right", "mod": "diffr", "props": json.loads(sys.argv[1])}
+if sys.argv[2]: split["pane"] = sys.argv[2]
+print(json.dumps(split))' "$1" "$pane")
+  if [ -n "${DIFFR_DRY_RUN:-}" ]; then echo "$split"; exit 0; fi
+  # One diffr per agent: the pane this agent opened last time goes first (others' panes stay), so the
+  # new one splits the agent's pane in half again; a closed pane's space goes to its left neighbour.
+  last=${XDG_STATE_HOME:-$HOME/.local/state}/diffr/panes/${HC_TERMINAL_ID:-}
+  old=""; [ -z "${HC_TERMINAL_ID:-}" ] || old=$(cat "$last" 2>/dev/null || true)
+  [ -n "$keep" ] || [ -z "$old" ] || herdr-app do pane.close "{\"pane\": \"$old\"}" >/dev/null 2>&1 || true
+  opened=$(herdr-app do pane.split "$split" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("pane") or "")' 2>/dev/null || true)
+  if [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "$opened" ]; then mkdir -p "${last%/*}" && printf '%s\n' "$opened" > "$last"; fi
+  echo "$2"
+  exit 0
+}
+keep= dir= file= branch= pr= number= base= basesha= title= url=
+while [ $# -gt 0 ]; do
+  if [ -z "$file" ] && [ -f "$1" ]; then file=$1; shift; continue; fi
+  case "$1" in
+    --uncommitted) base=HEAD; shift ;;
+    --keep) keep=1; shift ;;
+    --branch) branch=${2:?--branch needs a name}; shift 2 ;;
+    --pr) pr=${2:?--pr needs a number or url}; shift 2 ;;
+    --base) base=${2:?--base needs a branch}; shift 2 ;;
+    --base-sha) basesha=${2:?--base-sha needs a sha}; shift 2 ;;
+    --title) title=${2:?--title needs text}; shift 2 ;;
+    --url) url=${2:?--url needs a url}; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *github.com/*/pull/*)
+      [ -n "$url" ] || url=$(printf '%s' "$1" | sed -nE 's#^(https://)?(github\.com/[^/]+/[^/]+/pull/[0-9]+).*#https://\2#p')
+      set -- "$(printf '%s' "$1" | sed -nE 's#.*github\.com/[^/]+/([^/]+)/pull/([0-9]+).*#\1 \2#p')" "$@"
+      [ -n "$1" ] || { echo "diffr: not a PR url: $2" >&2; exit 1; }
+      [ -n "$dir" ] || dir=$repos/${1% *}
+      slug=$(printf '%s' "$2" | sed -nE 's#.*github\.com/([^/]+/[^/]+)/pull/.*#\1#p')
+      pr=${1#* }; shift 2 ;;
+    \#*) pr=${1#\#}; shift ;;
+    /*|.*|~*) dir=$1; shift ;;
+    ''|*[!0-9]*) if [ -z "$dir" ] && [ -d "$repos/$1" ]; then dir=$repos/$1; else branch=$1; fi; shift ;;
+    *) pr=$1; shift ;;  # all digits: a PR number
+  esac
+done
+if [ -n "$file" ]; then
+  [ -z "$dir$pr$branch$base$basesha" ] || { echo "diffr: a file is reviewed on its own (no repo, branch, PR or base)" >&2; exit 1; }
+  file=$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")
+  state=${XDG_STATE_HOME:-$HOME/.local/state}/diffr/files/$(printf '%s' "$file" | shasum | cut -c1-16)
+  mkdir -p "$state" && printf '%s\n' "$file" > "$state/path"
+  open_pane "$(python3 -c 'import json,sys
+f, state = sys.argv[1:]
+print(json.dumps({"cwd": f.rsplit("/", 1)[0] or "/", "file": {"path": f, "state": state}}))' "$file" "$state")" "diffr: opened $file"
+fi
+case "$pr" in *[!0-9]*) echo "diffr: not a PR number: $pr" >&2; exit 1 ;; esac
+if [ -n "$branch" ] && [ -z "$dir" ] && ! git rev-parse --verify -q "refs/heads/$branch" >/dev/null 2>&1; then
+  # A branch alone: find the repo that has it.
+  found=$(for d in "$repos"/*/; do git -C "$d" rev-parse --verify -q "refs/heads/$branch" >/dev/null 2>&1 && git -C "$d" rev-parse --show-toplevel; done | sort -u)
+  case "$found" in
+    '') echo "diffr: no repo under $repos has a branch $branch" >&2; exit 1 ;;
+    *"
+"*) echo "diffr: $branch is in more than one repo; name one:" >&2; echo "$found" >&2; exit 1 ;;
+  esac
+  dir=$found
+fi
+# A PR url's repo is the clone whose remote is that GitHub repo, whatever its folder is called.
+is_remote() { git -C "$1" remote -v 2>/dev/null | grep -qiE "github\.com[:/]$slug(\.git)?[[:space:]]"; }
+if [ -n "${slug:-}" ] && ! is_remote "$dir"; then
+  match=
+  for d in "$repos"/*/; do is_remote "$d" && { match=$d; break; }; done
+  [ -n "$match" ] || { echo "diffr: no clone of github.com/$slug under $repos" >&2; exit 1; }
+  dir=$match
+fi
+dir=${dir:-.}
+root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || { echo "diffr: not a git repo: $dir" >&2; exit 1; }
+if [ -n "$branch" ]; then
+  git -C "$root" rev-parse --verify -q "refs/heads/$branch" >/dev/null || { echo "diffr: no local branch $branch in $root" >&2; exit 1; }
+fi
+case "$base" in -*) echo "diffr: bad --base: $base" >&2; exit 1 ;; esac
+case "$basesha" in *[!0-9a-fA-F]*) echo "diffr: bad --base-sha: $basesha" >&2; exit 1 ;; esac
+if [ -z "$pr" ] && [ -n "${basesha:-$base}" ]; then
+  git -C "$root" rev-parse --verify -q "${basesha:-$base}^{commit}" >/dev/null || { echo "diffr: no commit ${basesha:-$base} in $root" >&2; exit 1; }
+fi
+prjson=null
+if [ -n "$pr" ]; then
+  # gh gives the title and base; without it (or without access) git alone fetches the head and uses origin/HEAD.
+  number=$pr
+  prjson=$(cd "$root" && gh pr view "$pr" --json number,title,url,baseRefName,baseRefOid,headRefName,headRefOid \
+    --jq '{number, title, url, base: .baseRefName, baseSha: .baseRefOid, branch: .headRefName, head: .headRefOid}' 2>/dev/null) || prjson=
+  if [ -n "$prjson" ]; then
+    base=
+    number=$(printf '%s' "$prjson" | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])')
+    base=$(printf '%s' "$prjson" | python3 -c 'import json,sys; print(json.load(sys.stdin)["base"])')
+    case "$base" in -*) echo "diffr: bad base from gh: $base" >&2; exit 1 ;; esac
+    git -C "$root" fetch -q origin -- "pull/$number/head"
+    git -C "$root" fetch -q origin -- "$base" 2>/dev/null || true
+    basesha=$(printf '%s' "$prjson" | python3 -c 'import json,sys; print(json.load(sys.stdin)["baseSha"] or "")')
+    git -C "$root" cat-file -e "$basesha^{commit}" 2>/dev/null || git -C "$root" fetch -q origin -- "$basesha" 2>/dev/null || true
+  else
+    [ -n "$base" ] || base=$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD || echo origin/main)
+    base=${base#origin/}
+    [ -n "$title" ] || echo "diffr: gh could not read PR #$number; fetching it with git (base $base)" >&2
+    git -C "$root" fetch -q origin -- "pull/$number/head"
+    head=$(git -C "$root" rev-parse FETCH_HEAD)
+    git -C "$root" fetch -q origin -- "$base" 2>/dev/null || true
+    [ -z "$basesha" ] || git -C "$root" cat-file -e "$basesha^{commit}" 2>/dev/null || git -C "$root" fetch -q origin -- "$basesha" 2>/dev/null || true
+    prjson=$(python3 -c 'import json,sys
+n, base, head, sha, title, url = sys.argv[1:]
+print(json.dumps({"number": int(n), "title": title or None, "url": url or None, "base": base, "baseSha": sha or None, "branch": "pr-" + n, "head": head}))' "$number" "$base" "$head" "$basesha" "$title" "$url")
+  fi
+fi
+open_pane "$(python3 -c 'import json,sys
+p = {"cwd": sys.argv[1]}
+if sys.argv[2]: p["branch"] = sys.argv[2]
+if sys.argv[3] != "null": p["pr"] = json.loads(sys.argv[3])
+elif sys.argv[4]: p["base"] = sys.argv[4]
+print(json.dumps(p))' "$root" "$branch" "$prjson" "${basesha:-$base}")" "diffr: opened $root${branch:+ on $branch}${number:+ for PR #$number}"

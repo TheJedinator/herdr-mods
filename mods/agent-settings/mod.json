@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Default agent",
+  "overlay": { "width": 360, "height": 270 },
+  "palette": [
+    { "title": "Settings: Default agent", "command": "mod.open", "args": { "name": "agent-settings" }, "words": "agent default omp claude pi opencode" }
+  ]
+}

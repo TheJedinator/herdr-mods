@@ -1,0 +1,16 @@
+This repository contains code adapted from other works.
+
+mods/my-spaces, mods/my-tabs
+  Clones of the mods "spaces" and "tabs" shipped with Herdr (version 0.1.18),
+  Copyright the Herdr authors, licensed under the Apache License, Version 2.0.
+  Modified: worktrees nested under their checkout with a + button, per-space
+  side panel memory, Review and Diff buttons, window buttons, swipe/wheel tab
+  switching, pull request badges, and the guards that hide panel buttons when
+  their mod is absent.
+
+mods/diffr
+  Modified from Herdr's shipped "changes" mod (0.1.8), Apache License 2.0,
+  via vytasgavelis/herdr-reviewer (MIT), Copyright (c) 2026 Vytas Gavelis.
+
+The full text of the Apache License, Version 2.0 is at
+https://www.apache.org/licenses/LICENSE-2.0
