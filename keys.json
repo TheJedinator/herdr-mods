@@ -4,6 +4,8 @@
     "cmd-shift-n": {
       "command": "mod.open",
       "args": { "name": "project" }
-    }
+    },
+    "cmd-shift-r": "my-tabs.review",
+    "cmd-shift-g": "my-tabs.diff"
   }
 }

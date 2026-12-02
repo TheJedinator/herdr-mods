@@ -16,20 +16,19 @@ mods/
   project/          worktree dialog: pick repo, name branch, choose agent
   agent-settings/   which agent new worktrees start with
   diffr/            pull-request style review pane for one repo
+  review/           pull request queue and review tab: org or repo scope, guides, comments
 layouts/herdr.json  a window: sidebar, tabs, panes, right side panel stack
 bin/diffr           launcher that splits a diffr pane beside an agent's pane
 keys.json           the keys these mods expect
 install.sh          copy files into a Herdr home, with backups
 ```
 
-Not included: the PR review panel that talks to `gh` for an organisation queue. Its
-upstream has no licence granting redistribution, so it cannot ship here.
-
 ## Requirements
 
 - Herdr, with `herdr-app` on `PATH`.
 - `git`. Pull request badges and `diffr <pr>` also need `gh`, signed in.
 - `python3` for `bin/diffr`.
+- `claude` for `review`'s Guide, which reads a pull request and writes a tour of it.
 - Herdr's own shipped mods for the surrounding window: `workspace-chrome`,
   `workspace-status`, `files`, `changes`, `pane`, `agents`, `menu`, `new-menu`.
 
@@ -53,7 +52,8 @@ herdr-app do layout.switch '{"name":"herdr"}'
 ```
 
 Keys are not merged. Copy what you want from `keys.json` into your own
-`~/.config/herdr-app/keys.json`. `cmd-p` and `cmd-shift-n` are the two that matter.
+`~/.config/herdr-app/keys.json`. `cmd-p`, `cmd-shift-n`, `cmd-shift-r` and `cmd-shift-g`
+are the four the layout is built around.
 
 ## Machine-local settings
 
@@ -71,6 +71,13 @@ The mods read these files when present. Nothing in the repo depends on them.
 - `~/.config/herdr-app/projects.json` — `default_agent`, written by `agent-settings`.
 - `~/.config/herdr-app/settings.json` — `worktrees.directory` (default `~/.herdr/worktrees`).
 - `~/.config/herdr-app/programs.json` — per-agent launch flags.
+- `~/.config/herdr-app/review.local.json` — the review queue's scope:
+
+  ```json
+  { "org": "your-org", "teams": ["your-org/your-team"] }
+  ```
+
+  Without it, `review` only works inside a checkout that has a GitHub remote.
 
 ## Adapting
 
