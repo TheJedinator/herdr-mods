@@ -1,0 +1,9 @@
+{
+  "global": {
+    "cmd-p": "mod.open:my-picker",
+    "cmd-shift-n": {
+      "command": "mod.open",
+      "args": { "name": "project" }
+    }
+  }
+}
