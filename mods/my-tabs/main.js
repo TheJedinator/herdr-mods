@@ -172,8 +172,7 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"])];
-    if (find(body, "review")) enabled.push("review");
+    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "review"];
     if (find(body, "worktrees")) enabled.push("worktrees");
     this.syncPanel(space, panel, body, enabled);
     const diffOn = Boolean(diffPane());
@@ -196,7 +195,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-      .when(find(body, "review"), el => el.child(panelButton("review", "Review", "mods/review/review.svg")))
+      .child(panelButton("review", "Review", "mods/review/review.svg"))
       .when(enabled.includes("worktrees"), el => el.child(panelButton("worktrees", "Worktrees", "mods/workspace-chrome/git-branch.svg")))
       .child(h_flex().id("diff").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(diffOn ? t.selected : t.chrome).text_color(diffOn ? t.foreground : t.muted)

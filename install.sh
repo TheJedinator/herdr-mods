@@ -21,7 +21,7 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 command -v herdr-app >/dev/null 2>&1 || die "herdr-app not found. Open Herdr once first."
 [ -f "$app_home/AGENTS.md" ] || die "Open Herdr once before installing ($app_home has no AGENTS.md)."
 
-mods='agent-settings diffr my-picker my-spaces my-tabs my-worktrees project'
+mods='agent-settings diffr my-picker my-spaces my-tabs my-worktrees project review'
 
 missing=
 for m in $mods; do
@@ -32,7 +32,8 @@ done
 # Every mod reaches outside its folder; say so before copying.
 say "This installs ${mods} and the 'herdr' layout into $app_home."
 say "They run programs on your machine:"
-say "  git, gh   - worktrees, pull request badges, PR fetch in diffr"
+say "  git, gh   - worktrees, PR badges, the review queue and PR fetch in diffr"
+say "  claude    - review's Guide runs it to write a tour of a pull request"
 say "  hc        - starts terminals through herdr-core"
 say "They read $app_home/{settings,projects,projects.local}.json and the git repos you open."
 [ -n "$check_only" ] || printf 'Continue? [y/N] '
@@ -101,7 +102,8 @@ say "keys.json in this repo binds:"
 say "  cmd-p        mod.open:my-picker"
 say "  cmd-shift-n  mod.open:project"
 say "Add them to $app_home/keys.json yourself, or press the palette equivalents."
-[ -n "$check_only" ] || say "Bound by the tab bar when you add them: my-tabs.diff."
+[ -n "$check_only" ] || say "  cmd-shift-r  my-tabs.review
+  cmd-shift-g  my-tabs.diff"
 
 if [ -n "$check_only" ]; then
     say ""
