@@ -1,20 +1,24 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popover, Popup } from "gpui-base";
 import { exec, agents, focused, theme, settings, props, hc, shared, setShared, run } from "herdr";
-import { READ, git, diffRows, numstat, msg, ago, fetchPull, hasCommit } from "./lib.js";
+import { READ, git, diffRows, numstat, msg, ago, fetchPull, hasCommit, pullRef } from "./lib.js";
 import * as host from "./hosting.js";
+import { prState, mergePR, updateBranch, setDraft, deleteBranch } from "./mine.js";
+import { repairOrPick } from "./agents.js";
+import { checkout, localBranch, openDiffr, openSpace, spaceAt, worktreeOf } from "./checkout.js";
 import { tokenize, languageOf } from "./highlight.js";
 import { palette } from "./palette.js";
 import { PALETTE } from "./config.js";
 import { fileTree, reviewCommits } from "./navigation.js";
 import { scratchTree, guidePaths, startGuide, readGuide } from "./guide.js";
+import { noteBody } from "./blocks.js";
 
 const ROW = 20;
 // A diff line's keys for matching comments: removed lines live on the old side, the rest on the new.
 const keysOf = (x) => (x.kind === "-" ? [`old:${x.old}`] : x.kind === "+" ? [`new:${x.new}`] : [`new:${x.new}`, `old:${x.old}`]);
 const anchorKey = (a) => (a.kind === "-" ? `old:${a.old}` : `new:${a.new}`);
 const stopKey = (s) => `${s.side === "old" ? "old" : "new"}:${s.line}`;
-const CHECK_LOOK = { success: ["✓", "ansi2"], failed: ["✗", "ansi1"], running: ["●", "working"] };
+const CHECK_LOOK = { success: ["✓", "ansi2"], failed: ["✗", "ansi1"], running: ["●", "working"], pending: ["○", "dim"], skipped: ["–", "dim"] };
 const SEVERITY = (t) => ({ blocker: t.ansi1, major: t.blocked, minor: t.muted, nit: t.dim });
 
 // Tokens for a file's rows, carrying an open block comment or string from line to line.
@@ -44,7 +48,9 @@ export class Review {
     this.files = []; this.rows = []; this.open = null; this.sel = null;
     this.threads = []; this.drafts = []; this.reviewing = false;
     this.event = "COMMENT";
-    this.view_ = "files";       // "files" | "conversation"
+    this.view_ = this.r.view === "conversation" ? "conversation" : "files";
+    this.folds = new Map(); this.parsed = new Map(); // comment disclosures: open state, parsed bodies
+    this.shown = shared("review.show")?.at; // a request from before this tab opened is not for it
     this.full = false;          // whole file instead of hunks
     this.fileMode = shared("review.fileMode") === "tree" ? "tree" : "list";
     this.collapsed = new Set();
@@ -58,8 +64,11 @@ export class Review {
     this.summary.on("change", (_e, cx) => cx.notify());
     this.convReply = TextareaState.new({ placeholder: "Reply…", rows: 3 });
     this.convComment = TextareaState.new({ placeholder: "Comment on the pull request…", rows: 3 });
+    // The last detail drawn at once; loadRequest replaces it. Posting waits for fresh refs.
+    try { this.cached = JSON.parse(localStorage.getItem(this.detailKey) ?? "null"); } catch { this.cached = null; }
+    if (this.cached) this.useDetail(this.cached.detail);
     this.loadCode(cx);
-    this.loadRequest(cx);
+    this.loadRequest(cx, true);
     // A push by the author shows Update; checks and a running guide refresh themselves.
     cx.timer.every(60000, (cx) => this.pollRequest(cx));
     cx.timer.every(5000, (cx) => { if (this.guide.state === "running") this.pollGuide(cx); });
@@ -68,6 +77,8 @@ export class Review {
   get repo() { return { host: this.r.host, repo: this.r.repo, on: this.r.on }; }
   get draftKey() { return `review.drafts.${this.r.repo}#${this.r.number}`; }
   get stopsKey() { return `review.guide.${this.r.repo}#${this.r.number}.${(this.head ?? "").slice(0, 12)}`; }
+  // shortcut: one entry per PR ever opened, never pruned; prune by age if localStorage grows.
+  get detailKey() { return `review.detail:${this.r.repo}#${this.r.number}`; }
   git(args) { return git(this.r.clone, [...READ, ...args], this.r.on); }
 
   // ---- loading ----
@@ -78,11 +89,13 @@ export class Review {
     this.loading = true; this.error = null;
     cx.spawn(async (cx) => {
       try {
-        const refs = await host.refs(this.repo, this.r.number);
+        // First load: refs the panel prefetched at the listed head need no network.
+        const quick = this.codeRefs ? null : await this.prefetched().catch(() => null);
+        const refs = quick ?? await host.refs(this.repo, this.r.number);
         this.api = !this.r.clone;
         if (this.r.clone) {
           try {
-            const got = await fetchPull(this.r.clone, this.r.on, this.r.number, refs.baseRef);
+            const got = quick ?? await fetchPull(this.r.clone, this.r.on, this.r.number, refs.baseRef);
             // GitHub diffs against the merge base with the base commit it recorded; the fetched
             // base tip stands in when that commit isn't here.
             const start = (await hasCommit(this.r.clone, this.r.on, refs.start)) ? refs.start : got.base;
@@ -103,6 +116,21 @@ export class Review {
       } catch (e) { this.error = msg(e); }
       finally { this.loading = false; cx.notify(); }
     });
+  }
+
+  // The listed head and base, when the hidden head ref already holds them. -> refs | null
+  async prefetched() {
+    const { clone, on, number, head, baseSha, target } = this.r;
+    if (!clone || !head || !baseSha) return null;
+    const have = await this.git(["rev-parse", "--verify", "--quiet", pullRef(number, "head")]);
+    if (have.out !== head || !(await hasCommit(clone, on, baseSha))) return null;
+    return { head, base: baseSha, start: baseSha, baseRef: target };
+  }
+
+  useDetail(d) {
+    this.detail = d;
+    this.threads = d.threads.filter((t) => t.inline);
+    this.general = d.threads.filter((t) => t.general);
   }
 
   // The head/base being reviewed stay separate from the commit being browsed: the stale-comment
@@ -151,17 +179,20 @@ export class Review {
     for (let i = 1; i < parts.length; i++) this.collapsed.delete(parts.slice(0, i).join("/"));
   }
 
-  // The PR's head, comments and checks; pending comments come back from shared state.
-  loadRequest(cx) {
+  // The PR's head, comments, checks and merge state; pending comments come back from shared state.
+  // On the first load the cached detail stands when the listed update time matches it.
+  loadRequest(cx, first = false) {
     cx.spawn(async (cx) => {
       try {
-        const [refs, d, ch] = await Promise.all([
-          host.refs(this.repo, this.r.number), host.detail(this.repo, this.r.number),
-          host.checks(this.repo, this.r.number).catch(() => null),
+        const current = first && this.r.updated && this.cached?.detail.updated === this.r.updated;
+        const [refs, d, st] = await Promise.all([
+          host.refs(this.repo, this.r.number), current ? this.cached.detail : host.detail(this.repo, this.r.number),
+          prState(this.repo, this.r.number).catch(() => null),
         ]);
-        this.refs = refs; this.detail = d; this.checks = ch;
-        this.threads = d.threads.filter((t) => t.inline);
-        this.general = d.threads.filter((t) => t.general);
+        this.refs = refs; this.pr = st;
+        this.findLocal(cx);
+        this.useDetail(d);
+        if (!current) localStorage.setItem(this.detailKey, JSON.stringify({ detail: d }));
         this.drafts = shared(this.draftKey) ?? [];
         if (this.drafts.length) this.reviewing = true;
         this.requestError = null;
@@ -170,12 +201,12 @@ export class Review {
     });
   }
 
-  // Every minute: new pushes (Update appears) and checks.
+  // Every minute: new pushes (Update appears), checks and merge state.
   pollRequest(cx) {
     cx.spawn(async (cx) => {
       try {
-        const [refs, ch] = await Promise.all([host.refs(this.repo, this.r.number), host.checks(this.repo, this.r.number).catch(() => null)]);
-        if (ch?.status !== this.checks?.status) { this.checks = ch; cx.notify(); }
+        const [refs, st] = await Promise.all([host.refs(this.repo, this.r.number), prState(this.repo, this.r.number).catch(() => null)]);
+        if (JSON.stringify(st) !== JSON.stringify(this.pr)) { this.pr = st; cx.notify(); }
         if (this.refs && refs.head !== this.refs.head) this.loadRequest(cx);
       } catch { /* offline: try again next minute */ }
     });
@@ -358,7 +389,7 @@ export class Review {
     this.busy = label; this.note = null; cx.notify();
     cx.spawn(async (cx) => {
       let ok = false;
-      try { await fn(); ok = true; this.note = `${label}: done`; }
+      try { const out = await fn(); ok = true; this.note = typeof out === "string" ? out : `${label}: done`; }
       catch (e) { this.note = `${label} failed: ${msg(e)}`; }
       // Kept apart from the write: a problem refreshing afterwards isn't a failed write.
       try { if (ok) after(cx); else failed(cx); } catch (e) { this.note = `${this.note} (refresh: ${msg(e)})`; }
@@ -571,26 +602,157 @@ export class Review {
   }
 
   checksChip(t) {
-    const c = this.checks;
-    if (!c) return null;
-    const [icon, color] = CHECK_LOOK[c.status] ?? ["?", "dim"];
-    const label = c.status === "failed" ? `${c.failed.length} failed` : c.status === "running" ? "Checks running" : "Checks passed";
-    const panel = v_flex().id("rv-checks-panel").w(380).p(8).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
-      .child(div().px(4).pb(4).text_size(11.5).text_color(t.muted).child(`${c.total} checks · ${label}`))
-      .children(c.failed.map((f, i) => h_flex().id(`rv-fail-${i}`).h(28).px(4).gap(8).items_center().rounded(5)
-        .child(div().text_color(t.ansi1).child("✗"))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).child(f.name))
-        .when(Boolean(f.job), (e) => e.child(this.button(t, `rv-log-${i}`, "Log", () => {
-          this.checksMenu = false;
-          run("tab.new", { name: `Log: ${f.name}`.slice(0, 40), folder: this.r.clone ?? undefined, argv: host.jobLogArgv(this.repo, f.job) });
-        })))
-        .when(Boolean(f.url), (e) => e.child(this.button(t, `rv-flink-${i}`, "↗", () => this.openUrl(f.url))))));
+    const list = this.pr?.checks ?? [];
+    if (!list.length) return null;
+    const order = { failed: 0, running: 1, pending: 2, success: 3, skipped: 4 };
+    const sorted = [...list].sort((a, b) => order[a.state] - order[b.state]);
+    const failed = list.filter((c) => c.state === "failed"), waiting = list.filter((c) => c.state === "running" || c.state === "pending");
+    const status = failed.length ? "failed" : waiting.length ? "running" : "success";
+    const [icon, color] = CHECK_LOOK[status];
+    const label = failed.length ? `${failed.length} failed` : waiting.length ? `${waiting.length} running` : "Checks passed";
+    const runs = [...new Set(failed.map((c) => c.run).filter(Boolean))];
+    const panel = v_flex().id("rv-checks-panel").w(400).max_h(420).overflow_y_scrollbar().p(8).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
+      .child(h_flex().px(4).pb(4).gap(8).items_center()
+        .child(div().flex_1().text_size(11.5).text_color(t.muted).child(`${list.length} checks · ${label}`))
+        .when(runs.length > 0, (e) => e.child(this.button(t, "rv-rerun", this.busy === "Re-run failed" ? "Re-running…" : "Re-run failed",
+          (cx) => this.act("Re-run failed", () => host.rerunFailed(this.repo, runs), cx, (cx) => this.pollRequest(cx)),
+          { disabled: Boolean(this.busy), tooltip: "Re-run the failed GitHub Actions jobs" }))))
+      .children(sorted.map((c, i) => {
+        const [mark, tone] = CHECK_LOOK[c.state];
+        const job = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(c.url ?? "")?.[1];
+        return h_flex().id(`rv-check-${i}`).h(28).flex_none().px(4).gap(8).items_center().rounded(5)
+          .child(div().w(12).flex_none().text_color(t[tone]).child(mark))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).child(c.name))
+          .when(c.state === "failed" && Boolean(job), (e) => e.child(this.button(t, `rv-log-${i}`, "Log", () => {
+            this.checksMenu = false;
+            run("tab.new", { name: `Log: ${c.name}`.slice(0, 40), folder: this.r.clone ?? undefined, argv: host.jobLogArgv(this.repo, job) });
+          })))
+          .when(Boolean(c.url), (e) => e.child(this.button(t, `rv-flink-${i}`, "↗", () => this.openUrl(c.url))));
+      }));
     return Popover.new("rv-checks").open(Boolean(this.checksMenu))
       .on_open_change((o, cx) => { this.checksMenu = o; cx.notify(); })
       .trigger(h_flex().id("rv-checks-trigger").flex_none().h(26).px(8).gap(5).items_center().rounded(6).border_1().border_color(t.border)
         .text_size(11.5).cursor_pointer().hover((s) => s.bg(t.hover))
         .child(div().text_color(t[color]).child(icon)).child(div().text_color(t.muted).child(label)))
       .content(panel);
+  }
+
+  // Who approved, asked for changes, commented or is still asked; the author can ask again.
+  reviewersChip(t) {
+    const list = this.pr?.reviewers ?? [];
+    if (!list.length) return null;
+    const look = { APPROVED: ["✓", t.ansi2, "approved"], CHANGES_REQUESTED: ["✗", t.ansi1, "changes requested"],
+      COMMENTED: ["◆", t.muted, "commented"], DISMISSED: ["–", t.dim, "dismissed"], REQUESTED: ["●", t.dim, "requested"] };
+    const approved = list.filter((r) => r.state === "APPROVED").length;
+    const panel = v_flex().id("rv-reviewers-panel").w(320).p(8).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
+      .children(list.map((r, i) => {
+        const [mark, color, word] = look[r.state] ?? ["?", t.dim, r.state.toLowerCase()];
+        return h_flex().id(`rv-reviewer-${i}`).h(28).flex_none().px(4).gap(8).items_center()
+          .child(div().w(12).flex_none().text_color(color).child(mark))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).child(r.login))
+          .child(div().flex_none().text_size(10.5).text_color(t.dim).child(word))
+          .when(Boolean(this.pr.mine) && r.state !== "REQUESTED", (e) => e.child(this.button(t, `rv-rereq-${i}`, "Re-request",
+            (cx) => this.act("Re-request review", () => host.requestReviewer(this.repo, this.r.number, r.login), cx, (cx) => this.loadRequest(cx)),
+            { disabled: Boolean(this.busy) })));
+      }));
+    return Popover.new("rv-reviewers").open(Boolean(this.reviewersMenu))
+      .on_open_change((o, cx) => { this.reviewersMenu = o; cx.notify(); })
+      .trigger(h_flex().id("rv-reviewers-trigger").flex_none().h(26).px(8).gap(5).items_center().rounded(6).border_1().border_color(t.border)
+        .text_size(11.5).cursor_pointer().hover((s) => s.bg(t.hover))
+        .child(div().text_color(t.muted).child(`Reviewers ${approved}/${list.length}`)))
+      .content(panel);
+  }
+
+  // My own PR: its merge state and what I can do about it, from here.
+  authorBar(t) {
+    const p = this.pr;
+    if (p?.mine && p.merged) return this.mergedBar(t);
+    if (!p?.mine || !p.open) return null;
+    const colors = { red: t.ansi1, blue: t.ansi4, green: t.ansi2, purple: t.ansi5, muted: t.muted };
+    const busy = Boolean(this.busy) || !this.refs;
+    const arm = this.confirm === "merge";
+    return h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .child(div().flex_none().px(6).py(1).rounded(4).border_1().border_color(colors[p.tone]).text_size(11).text_color(colors[p.tone]).child(p.status))
+      .when(p.ready && !arm, (e) => e.child(this.button(t, "rv-merge", "Merge…", (cx) => { this.confirm = "merge"; cx.notify(); }, { primary: true, disabled: busy })))
+      .when(arm, (e) => e
+        .child(div().flex_none().text_size(11.5).child(`Merge into ${this.refs?.baseRef ?? this.r.target} at ${p.head.slice(0, 8)}?`))
+        .child(this.button(t, "rv-merge-go", this.busy === "Merge" ? "Merging…" : "Confirm merge", (cx) => this.merge(cx), { primary: true, disabled: busy }))
+        .child(this.button(t, "rv-merge-x", "Cancel", (cx) => { this.confirm = null; cx.notify(); })))
+      .when(p.behind, (e) => e.child(this.button(t, "rv-update-branch", "Update branch",
+        (cx) => this.act("Update branch", () => updateBranch(this.repo, p.id, p.head), cx, (cx) => this.loadRequest(cx)),
+        { disabled: busy, tooltip: `Merge ${this.r.target} into this branch on GitHub` })))
+      .child(this.button(t, "rv-draft", p.draft ? "Ready for review" : "Convert to draft",
+        (cx) => this.act(p.draft ? "Ready for review" : "Convert to draft", () => setDraft(this.repo, p.id, !p.draft), cx, (cx) => this.loadRequest(cx)),
+        { disabled: busy }))
+      .when(p.failed, (e) => e.child(this.button(t, "rv-fix-ci", "Fix CI", (cx) => this.repairWith("ci", cx),
+        { disabled: busy, tooltip: "Send the failing checks to an agent in this PR's worktree" })))
+      .when(p.changesRequested || this.threads.some((th) => !th.resolved), (e) => e.child(this.button(t, "rv-fix-comments", "Address comments",
+        (cx) => this.repairWith("comments", cx), { disabled: busy, tooltip: "Send the review feedback to an agent in this PR's worktree" })))
+      .child(div().flex_1());
+  }
+
+  // After the merge: the branch and the worktree can go.
+  mergedBar(t) {
+    const p = this.pr, busy = Boolean(this.busy);
+    return h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .child(div().flex_none().px(6).py(1).rounded(4).border_1().border_color(t.ansi5).text_size(11).text_color(t.ansi5).child("Merged"))
+      .when(Boolean(p.branchRef) && !p.fork, (e) => e.child(this.button(t, "rv-delete-branch", `Delete ${p.branch}`,
+        (cx) => this.act("Delete branch", () => deleteBranch(this.repo, p.branchRef), cx, (cx) => this.loadRequest(cx)),
+        { danger: true, disabled: busy, tooltip: "Delete the merged branch on GitHub" })))
+      .when(Boolean(this.local), (e) => e.child(this.button(t, "rv-cleanup", "Clean up worktree", () => this.cleanUp(),
+        { tooltip: "Show it in Worktrees, which removes it once nothing is left unpushed" })))
+      .child(div().flex_1());
+  }
+
+  // The Worktrees panel lists the focused space's checkout and guards removal; show it there.
+  cleanUp() {
+    const space = spaceAt(this.local, this.r.on) ?? spaceAt(this.r.clone, this.r.on);
+    if (space) run("space.select", { id: space.id });
+    run("layout.select", { stack: "panel-body", child: "worktrees" });
+    run("layout.show", { id: "panel" });
+  }
+
+  merge(cx) {
+    const p = this.pr;
+    if (!p?.ready || !this.refs) return;
+    this.act("Merge", () => mergePR({ repo: this.r.repo, number: this.r.number, url: this.r.url, head: p.head, target: this.refs.baseRef }),
+      cx, (cx) => { this.confirm = null; this.loadRequest(cx); }, () => { this.confirm = null; });
+  }
+
+  repairWith(kind, cx) {
+    const p = this.pr;
+    this.act(kind === "ci" ? "Fix CI" : "Address comments", async () => (await repairOrPick({
+      url: this.r.url, repo: this.r.repo, number: this.r.number, headRepo: p.headRepo, branch: p.branch, head: p.head, target: this.refs.baseRef,
+    }, kind)) ?? "No clone chosen", cx, (cx) => this.findLocal(cx));
+  }
+
+  // ---- the PR's local worktree ----
+
+  // The worktree that has this PR's branch, in the clone the tab reads.
+  findLocal(cx) {
+    if (!this.r.clone || !this.pr) return;
+    cx.spawn(async (cx) => {
+      const path = await worktreeOf(this.r.clone, this.r.on, localBranch({ ...this.pr, number: this.r.number })).catch(() => null);
+      if (path !== this.local) { this.local = path; cx.notify(); }
+    });
+  }
+
+  checkOut(cx) {
+    const p = this.pr;
+    if (!p) return;
+    this.act("Check out", async () => {
+      const w = await checkout({ repo: this.r.repo, number: this.r.number, branch: p.branch, fork: p.fork, target: this.refs?.baseRef ?? this.r.target,
+        clone: this.r.clone, on: this.r.on });
+      if (!w) return "No clone chosen";
+      this.local = w.path;
+      await openSpace(w, `${this.r.repo.split("/").pop()}#${this.r.number}`, cx);
+      return w.made ? `Checked out ${localBranch({ ...p, number: this.r.number })} in ${w.path}` : `Opened ${w.path}`;
+    }, cx);
+  }
+
+  goToLocal(cx) {
+    const path = this.local;
+    this.act("Go to worktree", () => openSpace({ path, on: this.r.on, clone: this.r.clone }, `${this.r.repo.split("/").pop()}#${this.r.number}`, cx), cx);
   }
 
   guideButton(t) {
@@ -625,7 +787,7 @@ export class Review {
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
         .child(this.busy ? `${this.busy}…` : d?.approvedBy?.length ? `Approved by ${d.approvedBy.join(", ")}` : ""))
       .when(stale, (e) => e.child(this.button(t, "rv-update", "Update", (cx) => this.update(cx), { primary: true, tooltip: "New commits were pushed: fetch them" })))
-      .children([this.checksChip(t), this.guideButton(t)].filter(Boolean))
+      .children([this.reviewersChip(t), this.checksChip(t), this.guideButton(t)].filter(Boolean))
       .child(this.button(t, "rv-claude", "Ask Claude", (cx) => this.askClaude(this.box.value().trim() || "Give me a short orientation: what this PR changes, where the risk is, and what you'd check first.", cx, () => this.box.set_value("")),
         { disabled: Boolean(this.busy), tooltip: "Open Claude beside the diff with this PR as context (or ask the one already here)" }));
   }
@@ -799,13 +961,16 @@ export class Review {
         .child(h_flex().gap(8).text_size(11)
           .child(div().font_semibold().text_color(t.foreground).child(n.author))
           .child(div().text_color(t.dim).child(ago(n.at))))
-        .child(div().w_full().text_size(12).child(TextView.markdown(`rv-cv-n-${i}-${k}`, n.body || " ").scrollable(false)))))
+        .child(div().w_full().text_size(12).child(noteBody(t, `rv-cv-n-${i}-${k}`, n.body, this.folds, this.parsed)))))
       .child(h_flex().px(10).py(5).gap(12).border_t(1).border_color(t.border).text_size(11.5)
         .child(div().id(`rv-cv-reply-${i}`).text_color(t.accent).cursor_pointer()
           .on_click((_e, cx) => { this.replyTo = open ? null : th; if (!open) this.convReply.focus(); cx.notify(); })
           .child(open ? "Cancel" : "Reply"))
         .when(th.resolvable, (e) => e.child(div().id(`rv-cv-res-${i}`).text_color(t.muted).cursor_pointer()
-          .on_click((_e, cx) => this.resolveThread(th, cx)).child(th.resolved ? "Unresolve" : "Resolve"))))
+          .on_click((_e, cx) => this.resolveThread(th, cx)).child(th.resolved ? "Unresolve" : "Resolve")))
+        .child(div().flex_1())
+        .when(Boolean(th.url), (e) => e.child(div().id(`rv-cv-web-${i}`).text_color(t.muted).cursor_pointer()
+          .hover((s) => s.text_color(t.accent)).on_click((_e, cx) => cx.open_url(th.url)).child("GitHub ↗"))))
       .when(open, (e) => e.child(v_flex().p(8).gap(6).border_t(1).border_color(t.border)
         .child(div().id("rv-cv-reply-box").rounded(6).border_1().border_color(t.accent).p(6).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -834,6 +999,8 @@ export class Review {
 
   render() {
     const t = theme(), r = this.r, marks = this.marks();
+    const show = shared("review.show");
+    if (show?.pr === `${r.repo}#${r.number}` && show.at !== this.shown) { this.shown = show.at; this.view_ = show.view; }
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const draftFiles = new Map();
     for (const d of this.drafts) draftFiles.set(d.anchor.path, (draftFiles.get(d.anchor.path) ?? 0) + 1);
@@ -847,6 +1014,11 @@ export class Review {
       .child(div().flex_none().max_w(260).truncate().text_size(11).text_color(t.dim).child(`${this.detail?.author ?? r.author ?? ""} · ${r.branch} → ${r.target}`))
       .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${add}`))
       .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${del}`))
+      .when(Boolean(this.local), (e) => e
+        .child(this.button(t, "rv-local", "Go to worktree", (cx) => this.goToLocal(cx), { disabled: Boolean(this.busy), tooltip: this.local }))
+        .child(this.button(t, "rv-diffr", "diffr", () => openDiffr(this.local, this.r.on), { tooltip: "Review the worktree's changes in diffr beside its agent" })))
+      .when(!this.local && Boolean(this.pr?.open), (e) => e.child(this.button(t, "rv-checkout", this.busy === "Check out" ? "Checking out…" : "Check out",
+        (cx) => this.checkOut(cx), { disabled: Boolean(this.busy), tooltip: "Make a worktree of this PR's branch and open it with an agent" })))
       .when(Boolean(r.url), (e) => e.child(this.button(t, "rv-web", "Open ↗", () => this.openUrl())));
 
     const tabs = h_flex().h(36).flex_none().px(12).gap(10).items_center().border_b(1).border_color(t.border).text_size(11.5)
@@ -894,6 +1066,7 @@ export class Review {
         }
       })
       .child(header)
+      .children([this.authorBar(t)].filter(Boolean))
       .child(this.reviewBar(t))
       .child(tabs)
       .when(Boolean(this.error), (e) => e.child(div().px(14).py(3).text_size(11).text_color(t.ansi1).child(this.error)))

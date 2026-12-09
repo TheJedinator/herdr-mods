@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "title": "Sidebar",
+  "cloned_from": {
+    "name": "sheet-side",
+    "version": "0.1.19"
+  },
+  "palette": [
+    { "title": "Add project…", "command": "my-side.add-project", "words": "repo folder space" }
+  ]
+}
