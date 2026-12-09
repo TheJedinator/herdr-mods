@@ -1,107 +1,46 @@
-# herdr-mods
+# Herdr profile
 
-Personal [Herdr](https://herdr.dev) mods and a layout, shareable and clear enough to adapt.
+Install the `powertools` desktop layout on stock Herdr without chezmoi. It combines a file explorer, a Mermaid-capable editor, project search, Git, a PR review panel and a worktree panel. The personal `herdr` layout and the alternate `herdr-powertools` layout are included too.
 
-Herdr's own layouts and mods are read-only. These are copies and variants of them, so they
-are plain files you can read, copy, and change.
+## Install on macOS
 
-## What is here
-
-```
-mods/
-  my-tabs/          tab bar with Files, Changes, Worktrees and Diff buttons
-  my-spaces/        sidebar: spaces, worktrees nested under their checkout, PR badges
-  my-picker/        cmd-p space picker: name, location, branch, agent state, frecency
-  my-worktrees/     worktree inventory and guarded removal, with merge badges
-  project/          worktree dialog: pick repo, name branch, choose agent
-  agent-settings/   which agent new worktrees start with
-  diffr/            pull-request style review pane for one repo
-  review/           pull request queue and review tab: org or repo scope, guides, comments
-layouts/herdr.json  a window: sidebar, tabs, panes, right side panel stack
-bin/diffr           launcher that splits a diffr pane beside an agent's pane
-keys.json           the keys these mods expect
-install.sh          copy files into a Herdr home, with backups
-```
-
-## Requirements
-
-- Herdr, with `herdr-app` on `PATH`.
-- `git`. Pull request badges and `diffr <pr>` also need `gh`, signed in.
-- `python3` for `bin/diffr`.
-- `claude` for `review`'s Guide, which reads a pull request and writes a tour of it.
-- Herdr's own shipped mods for the surrounding window: `workspace-chrome`,
-  `workspace-status`, `files`, `changes`, `pane`, `agents`, `menu`, `new-menu`.
-
-## Install
+Open Herdr once. Put `herdr-app`, `hc`, `git` and `python3` on `PATH`. Install `ripgrep` for search, a local Chrome or Chromium for Mermaid, and JetBrainsMono Nerd Font Mono for the profile's typography. PR actions use an authenticated `gh`; agent actions need their respective CLIs. No credentials come with the profile.
 
 ```sh
-git clone git@github.com:TheJedinator/herdr-mods.git
+git clone https://github.com/TheJedinator/herdr-mods.git
 cd herdr-mods
-./install.sh --check   # list what would change
-./install.sh           # copy, with a prompt and backups
+./install.sh --check
+./install.sh
+herdr-app do layout.switch '{"name":"powertools"}'
 ```
 
-It writes into `~/.config/herdr-app` (or `$HERDR_APP_HOME`) and `~/.local/bin`. Existing
-files are renamed to `<name>.bak-<time>`, never overwritten. Re-run after `git pull` to
-update; the script replaces each mod folder's contents and keeps its `*.local.json`.
+Run the installer again to update. Use `HERDR_APP_HOME` and `HERDR_BIN_DIR` to target a separate initialized home and launcher directory. `--programs` opts in to the original agent commands: **they bypass interactive permission checks**. Omit it on a shared or untrusted machine. The installer does not switch layouts or import spaces, credentials or drafts. Do not let a second installer or chezmoi sync over the same files.
 
-Then switch the layout:
+## What the working installation contains
 
-```sh
-herdr-app do layout.switch '{"name":"herdr"}'
-```
+| Owner | Contents |
+|---|---|
+| Stock Herdr | Window, core, stock mods and layouts, generated typings. Baseline: Herdr Desktop 0.1.21 on macOS. |
+| This profile | `power-tabs`, `my-side`, `my-tabs`, `project`, `agent-settings`, `my-worktrees`, `review`, `diffr`; three layouts; four Warm Burnout themes; keys, settings, project defaults and launchers. `my-spaces` and `my-picker` remain available for older setups; the active layout uses neither. |
+| [Power Tools fork](https://github.com/TheJedinator/herdr-powertools) | Nineteen mods. The non-editor runtime files match `ad55118165d36bd73de08553422ec0b6d24aae57`; `file-editor` comes from `834d9e4331ee45ab4d53ad7a82d91773ce448208`, with 15-point text in both previews. Using the editor revision for every mod would also change agent usage, settings and tab/sidebar behaviour. |
+| Local machine | Projects, org and team filters, agent credentials, Spotify account, checkout contents, private work mods and `factories.json`. Restore those separately. |
 
-Keys are not merged. Copy what you want from `keys.json` into your own
-`~/.config/herdr-app/keys.json`. `cmd-p`, `cmd-shift-n`, `cmd-shift-r` and `cmd-shift-g`
-are the four the layout is built around.
+The active layout uses transparent Warm Burnout Dark or Warm Burnout Light. Spotify Mini sizes its own block: 32 pixels when idle and 320 when it has a track. Keep that behaviour rather than copying a moment of playback from generated layout state.
 
-## Machine-local settings
+Not part of the active layout: the separately installed package-manager dialog (`pkg`), the superseded `my-prs` mod (its active replacement is `review`), and the private `cloud-agents`, `cloud-agents-menu` and `product-factory` integration. Do not copy installed/generated metadata, per-mod storage, backups, sockets, tab history or `shared.json` to reproduce the layout. They can contain private paths, repos and review drafts.
 
-The mods read these files when present. Nothing in the repo depends on them.
+## Try it
 
-- `~/.config/herdr-app/projects.local.json` — checkout root, branch prefix, per-repo setup:
+Open a Git checkout in a Herdr space. Open a Markdown file from Files. Press **⌘⇧V** or choose **Preview to the Side** to render a fenced `mermaid` block. **⌘⇧F** opens project search; **⌘⇧R** shows review; **⌘⇧G** opens the diff beside the terminal. Use **Worktrees** on the tab bar for the current checkout. A diagram is a picture in preview; select or copy its text from the source editor.
 
-  ```json
-  {
-    "branch_prefix": "dev",
-    "projects": [{ "path": "~/projects/example", "setup": "./bin/setup-worktree" }]
-  }
-  ```
+## Machine-local configuration
 
-- `~/.config/herdr-app/projects.json` — `default_agent`, written by `agent-settings`.
-- `~/.config/herdr-app/settings.json` — `worktrees.directory` (default `~/.herdr/worktrees`).
-- `~/.config/herdr-app/programs.json` — per-agent launch flags.
-- `~/.config/herdr-app/review.local.json` — the review queue's scope:
-
-  ```json
-  { "org": "your-org", "teams": ["your-org/your-team"] }
-  ```
-
-  Without it, `review` only works inside a checkout that has a GitHub remote.
-
-## Adapting
-
-Point an agent at this repo and ask for a change. Useful facts:
-
-1. A mod is a folder under `mods/` with `main.js` and `mod.json`. Saving a file reloads
-   every copy in place.
-2. Imports come from `"herdr"`, `"gpui-kit"` and `"gpui-base"`; nothing is bundled.
-   `~/.config/herdr-app/AGENTS.md` documents the API, and Herdr writes `*.d.ts` files into
-   each mod folder on first load, so an agent gets types for free.
-3. Verify a mod without opening the window: `herdr-app check ~/.config/herdr-app/mods/<name>`.
-4. Assets are referenced from the Herdr home: `svg("mods/<name>/icon.svg")`.
-5. The layout refers to mods by folder name in `"content": {"mod": "..."}`. Rename a mod and
-   update the layout.
-6. Binding a key to a mod command needs both `mod.json` (nothing) and `keys.json`
-   (`"<mod>.<command>"`), and the mod must be listening with `nextCommand()`.
-
-Rename mods if they clash with yours. `my-tabs`, `my-spaces` and `diffr` are clones of
-Herdr's shipped `tabs`, `spaces` and `changes`; the `cloned_from` field in their
-`mod.json` records that.
+- `projects.json` provides `root` and `default_agent`; the shipped default agent is `omp`. Choose an installed program in Agent settings. `projects.local.json` optionally adds a `branch_prefix` and per-checkout `projects` entries such as `{"path":"~/projects/example","setup":"./bin/setup-worktree"}`. Without it there is no per-project setup command.
+- Existing Git hooks still run when Git creates a worktree. This installer does not change global Git configuration. If a project uses `.worktreeinclude` to copy ignored local files to new worktrees, restore its `post-checkout` hook separately; Herdr itself does not implement it.
+- `review.local.json` optionally sets `org`, `teams` and `compass_login`. Without an org the review queue uses the current GitHub checkout. Restore this file locally for an organization-wide queue. `gh` authentication is separate.
+- `bin/herdr-work-mods /path/to/trusted/integration` installs optional private mods from a checkout you provide. Without them the personal `herdr` layout omits their blocks; the active `powertools` layout does not depend on them. Keep any `factories.json` local.
+- `programs.json` is optional. Keep existing program definitions or explicitly install the permissive personal commands with `--programs`.
 
 ## Licence
 
-MIT for this repo, except the files listed in [NOTICE](NOTICE): `my-spaces` and `my-tabs`
-carry Apache-2.0 code from Herdr's shipped mods, and `diffr` is Apache-2.0 code from
-Herdr's `changes` via `vytasgavelis/herdr-reviewer` (MIT). Keep both notices if you
-redistribute.
+MIT for the personal code, except as listed in [NOTICE](NOTICE). Power Tools and its bundled dependencies retain their own licences.
