@@ -13,6 +13,12 @@ export const ago = (t) => {
   return !t ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 };
 
+// "+12 −3 · 4 files · opened 3d · updated 2h" for a listed PR (older snapshots lack the numbers).
+export const prMeta = (r) => [
+  r.add != null && `+${r.add} −${r.del} · ${r.files} file${r.files === 1 ? "" : "s"}`,
+  r.created && `opened ${ago(r.created)}`, r.updated && `updated ${ago(r.updated)}`,
+].filter(Boolean).join(" · ");
+
 export async function git(cwd, args, on = null) {
   const r = await exec("git", args, { cwd, on, timeout: 120000 });
   return { ok: r.code === 0, out: r.stdout.trim(), err: (r.stderr || r.stdout).trim() };
@@ -57,13 +63,19 @@ export async function repoAt(folder, on) {
 
 // Runs gh, trying the usual install folders when PATH doesn't have it. Only a program that
 // couldn't start moves on to the next folder: one that ran and failed is the answer, so an
-// API error is never hidden or a write sent twice.
-export async function cli(name, args, opts = {}) {
+// API error is never hidden. Once a folder's program has started, it is the only one tried:
+// a call that throws then (a timeout, a lost connection) is final, so a write is never sent
+// twice. A `write` finds the program with a harmless --version first.
+const started = new Map(); // `${on}:${name}` -> the binary that ran
+export async function cli(name, args, { write = false, ...opts } = {}) {
+  const key = `${opts.on ?? ""}:${name}`;
+  if (write && !started.has(key)) await cli(name, ["--version"], { on: opts.on ?? null });
   let last;
-  for (const bin of [name, `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`]) {
+  for (const bin of started.has(key) ? [started.get(key)] : [name, `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`]) {
     let r;
-    try { r = await exec(bin, args, { timeout: 120000, ...opts }); } catch (e) { last = e; continue; }
+    try { r = await exec(bin, args, { timeout: 120000, ...opts }); } catch (e) { if (started.has(key)) throw e; last = e; continue; }
     if (r.code === 127) { last = new Error(`${name} not found`); continue; }
+    started.set(key, bin);
     if (r.code !== 0) {
       const text = [...new Set([r.stdout, r.stderr].map((s) => (s ?? "").trim()).filter(Boolean))].join(" ").slice(0, 500);
       throw new Error(text || `${name} exited ${r.code}`);

@@ -1,12 +1,17 @@
 This repository contains code adapted from other works.
 
-mods/my-spaces, mods/my-tabs
-  Clones of the mods "spaces" and "tabs" shipped with Herdr (version 0.1.18),
+mods/my-spaces, mods/my-tabs, mods/my-side
+  Based on Herdr's spaces, tabs, sheet-tabs and sheet-side mods (0.1.18/0.1.19),
   Copyright the Herdr authors, licensed under the Apache License, Version 2.0.
   Modified: worktrees nested under their checkout with a + button, per-space
   side panel memory, Review and Diff buttons, window buttons, swipe/wheel tab
   switching, pull request badges, and a guard that hides the Worktrees button
   when its mod is absent.
+
+mods/power-tabs and layouts/powertools.json, layouts/herdr-powertools.json
+  Based on stefanoginella/herdr-powertools (Apache License 2.0), itself
+  adapted from Herdr's sheet layout. The personal layout and tab strip add
+  review, diff and worktree controls and use the Warm Burnout theme.
 
 mods/diffr
   Modified from Herdr's shipped "changes" mod (0.1.8), Apache License 2.0,

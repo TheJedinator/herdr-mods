@@ -1,16 +1,16 @@
-import { cli, msg } from "./lib.js";
+import { cli } from "./lib.js";
 import { searchQuery } from "./filters.js";
 
 // Every GitHub call, through the signed-in gh CLI. A repo is { host, repo: "owner/name", on }.
 
-const gh = (repo, args) => cli("gh", args, { on: repo?.on ?? null });
-const ghApi = (repo, path, args = []) => gh(repo, ["api", "--hostname", repo?.host ?? "github.com", ...args, path]);
+const gh = (repo, args, write = false) => cli("gh", args, { on: repo?.on ?? null, write });
+const ghApi = (repo, path, args = [], write = false) => gh(repo, ["api", "--hostname", repo?.host ?? "github.com", ...args, path], write);
 const ghR = (repo) => ["-R", `${repo.host}/${repo.repo}`];
 
-async function graphql(repo, query, vars = {}) {
+export async function graphql(repo, query, vars = {}) {
   const args = ["-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
-  const out = JSON.parse(await ghApi(repo, "graphql", args));
+  const out = JSON.parse(await ghApi(repo, "graphql", args, /^\s*mutation\b/.test(query)));
   if (out.errors?.length) throw new Error(out.errors.map((e) => e.message).join("; "));
   return out.data;
 }
@@ -40,7 +40,8 @@ const CI = {
 // A request counts when it names me or a configured team. Search the current repository,
 // or the configured organization outside a repository. Newest activity first.
 // -> [{ repo, number, title, author, draft, updated, url, branch, target, fork, ci, unresolved, why }]
-const ROW = `... on PullRequest { number title isDraft updatedAt url headRefName baseRefName isCrossRepository
+const ROW = `... on PullRequest { number title isDraft createdAt updatedAt url headRefName baseRefName headRefOid baseRefOid isCrossRepository
+  additions deletions changedFiles
   author { login } repository { nameWithOwner }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   reviewThreads(first: 100) { nodes { isResolved } } }`;
@@ -68,7 +69,8 @@ export async function queue(repo, { org, teams }) {
 function row(p, why) {
   return {
     repo: p.repository.nameWithOwner, number: p.number, title: p.title, author: p.author?.login ?? "",
-    draft: p.isDraft, updated: Date.parse(p.updatedAt), url: p.url, branch: p.headRefName, target: p.baseRefName,
+    draft: p.isDraft, updated: Date.parse(p.updatedAt), url: p.url, branch: p.headRefName, target: p.baseRefName, head: p.headRefOid, baseSha: p.baseRefOid,
+    created: Date.parse(p.createdAt), add: p.additions, del: p.deletions, files: p.changedFiles,
     fork: Boolean(p.isCrossRepository), ci: CI[p.commits.nodes[0]?.commit?.statusCheckRollup?.state] ?? null,
     unresolved: p.reviewThreads.nodes.filter((t) => !t.isResolved).length, why,
   };
@@ -88,7 +90,7 @@ export async function search(repo, quals, { org }) {
 const THREADS = `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) {
   pullRequest(number: $n) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
     nodes { id path line originalLine diffSide isResolved isOutdated
-      comments(first: 100) { nodes { author { login } body createdAt } } } } } } }`;
+      comments(first: 100) { nodes { author { login } body createdAt url } } } } } } }`;
 
 async function reviewThreads(repo, n) {
   const [owner, name] = repo.repo.split("/");
@@ -101,27 +103,28 @@ async function reviewThreads(repo, n) {
     after = page.pageInfo.endCursor;
   }
   return out.map((t) => ({
-    id: t.id, inline: true, path: t.path, line: t.line ?? t.originalLine ?? null, side: t.diffSide === "LEFT" ? "old" : "new",
+    id: t.id, inline: true, path: t.path, line: t.line ?? t.originalLine ?? null, side: t.diffSide === "LEFT" ? "old" : "new", url: t.comments.nodes[0]?.url ?? null,
     resolvable: true, resolved: t.isResolved, outdated: t.isOutdated,
     notes: t.comments.nodes.map((c) => ({ author: c.author?.login ?? "ghost", body: c.body ?? "", at: Date.parse(c.createdAt) })),
   }));
 }
 
-// -> { title, description, state, draft, author, approvedBy[], approvedByMe, canApprove, commits[], threads[] }
+// -> { title, description, state, draft, author, mine, updated, approvedBy[], approvedByMe, canApprove, commits[], threads[] }
 // threads: inline review threads (resolvable) and general comments / review bodies (general: true).
 export async function detail(repo, n) {
   const [pr, login, inline] = await Promise.all([
-    gh(repo, ["pr", "view", String(n), ...ghR(repo), "--json", "title,body,author,state,isDraft,latestReviews,comments,commits,reviews"]).then(JSON.parse),
+    gh(repo, ["pr", "view", String(n), ...ghR(repo), "--json", "title,body,author,state,isDraft,updatedAt,latestReviews,comments,commits,reviews"]).then(JSON.parse),
     viewer(repo).catch(() => ""),
     reviewThreads(repo, n),
   ]);
   const approvedBy = (pr.latestReviews ?? []).filter((r) => r.state === "APPROVED").map((r) => r.author?.login).filter(Boolean);
   const general = [
-    ...(pr.comments ?? []).map((c) => ({ author: c.author?.login ?? "", body: c.body ?? "", at: Date.parse(c.createdAt) })),
+    ...(pr.comments ?? []).map((c) => ({ author: c.author?.login ?? "", body: c.body ?? "", at: Date.parse(c.createdAt), url: c.url })),
     ...(pr.reviews ?? []).filter((r) => r.body).map((r) => ({ author: r.author?.login ?? "", body: `**${r.state.toLowerCase().replace("_", " ")}**\n\n${r.body}`, at: Date.parse(r.submittedAt) })),
-  ].map((x, i) => ({ id: `c${i}`, inline: false, path: null, line: null, resolvable: false, resolved: false, notes: [x], general: true }));
+  ].map(({ url, ...x }, i) => ({ id: `c${i}`, inline: false, path: null, line: null, resolvable: false, resolved: false, notes: [x], general: true, url: url ?? null }));
   return {
     title: pr.title, description: pr.body ?? "", state: pr.state?.toLowerCase(), draft: Boolean(pr.isDraft), author: pr.author?.login ?? "",
+    mine: Boolean(login) && pr.author?.login === login, updated: Date.parse(pr.updatedAt),
     approvedBy, approvedByMe: Boolean(login) && approvedBy.includes(login), canApprove: Boolean(login) && pr.author?.login !== login,
     commits: (pr.commits ?? []).map((c) => ({
       sha: c.oid.slice(0, 8), title: c.messageHeadline, author: c.authors?.[0]?.login || c.authors?.[0]?.name || "", at: Date.parse(c.committedDate),
@@ -147,7 +150,7 @@ export async function files(repo, n) {
 }
 
 export function approve(repo, n) {
-  return gh(repo, ["pr", "review", String(n), ...ghR(repo), "--approve"]);
+  return gh(repo, ["pr", "review", String(n), ...ghR(repo), "--approve"], true);
 }
 
 // A reply in a thread; general comments have no threads, so they get a new comment.
@@ -158,7 +161,7 @@ export async function reply(repo, n, thread, body) {
 }
 
 export function comment(repo, n, body) {
-  return gh(repo, ["pr", "comment", String(n), ...ghR(repo), "--body", body]);
+  return gh(repo, ["pr", "comment", String(n), ...ghR(repo), "--body", body], true);
 }
 
 export function resolve(repo, _n, thread, resolved) {
@@ -197,17 +200,17 @@ export function submitReview(repo, n, r, drafts, body, event) {
   return send(repo, "POST", `repos/${repo.repo}/pulls/${n}/reviews`, payload);
 }
 
-// ---- checks ----
-//
-// -> null | { status: "success" | "failed" | "running", failed: [{ name, url, job }], total }
-export async function checks(repo, n) {
-  const list = JSON.parse(await gh(repo, ["pr", "checks", String(n), ...ghR(repo), "--json", "name,bucket,link"])
-    .catch((e) => (/no checks/i.test(msg(e)) ? "[]" : Promise.reject(e))));
-  if (!list.length) return null;
-  const failed = list.filter((c) => c.bucket === "fail")
-    .map((c) => ({ name: c.name, url: c.link, job: /\/actions\/runs\/\d+\/job\/(\d+)/.exec(c.link ?? "")?.[1] ?? null }));
-  const status = failed.length ? "failed" : list.some((c) => c.bucket === "pending") ? "running" : "success";
-  return { status, failed, total: list.length };
+// ---- checks and reviewers ----
+
+// Re-runs the failed jobs of each GitHub Actions run.
+export async function rerunFailed(repo, runs) {
+  for (const id of runs) await gh(repo, ["run", "rerun", String(id), "--failed", ...ghR(repo)], true);
+}
+
+// Asks a reviewer again: a login, or "org/team" for a team.
+export function requestReviewer(repo, n, who) {
+  const [org, team] = who.split("/");
+  return send(repo, "POST", `repos/${repo.repo}/pulls/${n}/requested_reviewers`, team ? { team_reviewers: [team] } : { reviewers: [org] });
 }
 
 // A shell command that shows a GitHub Actions job's log in a terminal.

@@ -1,0 +1,7 @@
+{
+  "programs": {
+    "claude": { "run": ["claude", "--dangerously-skip-permissions"] },
+    "omp": { "run": ["omp", "--auto-approve"] },
+    "opencode": { "run": ["opencode", "--auto"] }
+  }
+}
