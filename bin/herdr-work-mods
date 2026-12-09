@@ -1,0 +1,39 @@
+#!/bin/sh
+# Update the work mods from a trusted checkout without editing a Herdr layout.
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo 'Usage: herdr-work-mods /path/to/upstream/herdr-integration' >&2
+    exit 2
+fi
+source_dir=$(CDPATH='' cd -- "$1" && pwd -P)
+app_home=${HERDR_APP_HOME:-"$HOME/.config/herdr-app"}
+
+if [ ! -f "$app_home/AGENTS.md" ]; then
+    echo 'Open Herdr once before installing mods.' >&2
+    exit 1
+fi
+command -v herdr-app >/dev/null
+
+set -- cloud-agents cloud-agents-menu product-factory
+for mod; do
+    if [ ! -f "$source_dir/mods/$mod/main.js" ] || [ ! -f "$source_dir/mods/$mod/mod.json" ]; then
+        echo "Not a Herdr integration source: mods/$mod is incomplete." >&2
+        exit 1
+    fi
+    if [ -L "$app_home/mods/$mod" ]; then
+        echo "Refusing to overwrite symlink: $app_home/mods/$mod" >&2
+        exit 1
+    fi
+done
+
+for mod; do
+    mkdir -p "$app_home/mods/$mod"
+    rsync -r --exclude='/factories.json' --exclude='/jsconfig.json' \
+        "$source_dir/mods/$mod/" "$app_home/mods/$mod/"
+done
+for mod; do
+    herdr-app check "$app_home/mods/$mod"
+done
+
+printf '%s\n' 'Mods installed. Reapply the managed herdr layout and select it in Herdr.'
