@@ -90,7 +90,59 @@ export async function search(repo, quals, { org }) {
 const THREADS = `query($owner: String!, $name: String!, $n: Int!, $after: String) { repository(owner: $owner, name: $name) {
   pullRequest(number: $n) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
     nodes { id path line originalLine diffSide isResolved isOutdated
-      comments(first: 100) { nodes { author { login } body createdAt url } } } } } } }`;
+      comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { author { login } body createdAt lastEditedAt url } } } } } } }`;
+
+const REPLIES = `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequestReviewThread {
+  comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { author { login } body createdAt lastEditedAt url } } } } }`;
+
+// The pull request itself: description, reviews and general comments, with the edit time
+// Mine's unread mark uses. Commits come from local git, so this query needs none.
+const PR = `query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $n) { id title body state isDraft updatedAt viewerDidAuthor author { login }
+    latestReviews(first: 100) { nodes { state author { login } } }
+    comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { id body createdAt lastEditedAt url author { login } } }
+    reviews(first: 100) { pageInfo { hasNextPage endCursor } nodes { id state body submittedAt lastEditedAt url author { login } } }
+  } } }`;
+
+const MORE = (field, nodes) => `query($id: ID!, $after: String) { node(id: $id) {
+  ... on PullRequest { ${field}(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${nodes} } } } } }`;
+
+// Every item of a connection, from its first page on.
+async function every(repo, prId, field, nodes, page) {
+  const out = [...page.nodes];
+  while (page.pageInfo.hasNextPage) {
+    const d = await graphql(repo, MORE(field, nodes), { id: prId, after: page.pageInfo.endCursor });
+    page = d.node[field];
+    out.push(...page.nodes);
+  }
+  return out;
+}
+
+async function conversation(repo, n) {
+  const [owner, name] = repo.repo.split("/");
+  const d = await graphql(repo, PR, { owner, name, n });
+  const pr = d.repository.pullRequest;
+  const [comments, reviews] = await Promise.all([
+    every(repo, pr.id, "comments", "id body createdAt lastEditedAt url author { login }", pr.comments),
+    every(repo, pr.id, "reviews", "id state body submittedAt lastEditedAt url author { login }", pr.reviews),
+  ]);
+  return { pr, comments, reviews };
+}
+
+const at = (created, edited) => Date.parse(created ?? edited ?? 0);
+
+// A thread's notes, following the replies' pages: the first 100 are not the whole thread.
+async function threadNotes(repo, id, page) {
+  const nodes = [...page.nodes];
+  while (page.pageInfo.hasNextPage) {
+    page = (await graphql(repo, REPLIES, { id, after: page.pageInfo.endCursor })).node.comments;
+    nodes.push(...page.nodes);
+  }
+  return nodes.map((c) => ({
+    author: c.author?.login ?? "ghost", body: c.body ?? "", at: at(c.createdAt, c.lastEditedAt),
+    ...(c.lastEditedAt ? { edited: Date.parse(c.lastEditedAt) } : {}),
+  }));
+}
 
 async function reviewThreads(repo, n) {
   const [owner, name] = repo.repo.split("/");
@@ -102,41 +154,45 @@ async function reviewThreads(repo, n) {
     if (!page.pageInfo.hasNextPage) break;
     after = page.pageInfo.endCursor;
   }
-  return out.map((t) => ({
+  return Promise.all(out.map(async (t) => ({
     id: t.id, inline: true, path: t.path, line: t.line ?? t.originalLine ?? null, side: t.diffSide === "LEFT" ? "old" : "new", url: t.comments.nodes[0]?.url ?? null,
     resolvable: true, resolved: t.isResolved, outdated: t.isOutdated,
-    notes: t.comments.nodes.map((c) => ({ author: c.author?.login ?? "ghost", body: c.body ?? "", at: Date.parse(c.createdAt) })),
-  }));
+    notes: await threadNotes(repo, t.id, t.comments),
+  })));
 }
 
-// -> { title, description, state, draft, author, mine, updated, approvedBy[], approvedByMe, canApprove, commits[], threads[] }
-// threads: inline review threads (resolvable) and general comments / review bodies (general: true).
+// -> { title, description, state, draft, author, mine, updated, approvedBy[], approvedByMe,
+// canApprove, threads[] }. threads: inline review threads (resolvable) and general comments
+// and reviews (general: true), the latter with a `decision` when they carry no text.
 export async function detail(repo, n) {
-  const [pr, login, inline] = await Promise.all([
-    gh(repo, ["pr", "view", String(n), ...ghR(repo), "--json", "title,body,author,state,isDraft,updatedAt,latestReviews,comments,commits,reviews"]).then(JSON.parse),
-    viewer(repo).catch(() => ""),
-    reviewThreads(repo, n),
-  ]);
-  const approvedBy = (pr.latestReviews ?? []).filter((r) => r.state === "APPROVED").map((r) => r.author?.login).filter(Boolean);
+  const [conv, login, inline] = await Promise.all([conversation(repo, n), viewer(repo).catch(() => ""), reviewThreads(repo, n)]);
+  const { pr, comments, reviews } = conv;
+  const latest = (pr.latestReviews?.nodes ?? []).filter((r) => r.state !== "PENDING");
+  const approvedBy = latest.filter((r) => r.state === "APPROVED").map((r) => r.author?.login).filter(Boolean);
+  const note = (who, body, created, editedAt, extra = {}) => ({
+    author: who ?? "", body: body ?? "", at: at(created, editedAt), ...extra,
+    ...(editedAt ? { edited: Date.parse(editedAt) } : {}),
+  });
   const general = [
-    ...(pr.comments ?? []).map((c) => ({ author: c.author?.login ?? "", body: c.body ?? "", at: Date.parse(c.createdAt), url: c.url })),
-    ...(pr.reviews ?? []).filter((r) => r.body).map((r) => ({ author: r.author?.login ?? "", body: `**${r.state.toLowerCase().replace("_", " ")}**\n\n${r.body}`, at: Date.parse(r.submittedAt) })),
-  ].map(({ url, ...x }, i) => ({ id: `c${i}`, inline: false, path: null, line: null, resolvable: false, resolved: false, notes: [x], general: true, url: url ?? null }));
+    ...comments.map((c) => ({ id: c.id, url: c.url ?? null, notes: [note(c.author?.login, c.body, c.createdAt, c.lastEditedAt)] })),
+    ...reviews.filter((r) => r.submittedAt && r.state !== "PENDING" && (r.body?.trim() || r.state !== "COMMENTED")).map((r) => {
+      const decision = r.state.toLowerCase().replace("_", " ");
+      return { id: r.id, url: r.url ?? null, notes: [note(r.author?.login, r.body, r.submittedAt, r.lastEditedAt, { decision })] };
+    }),
+  ].map((g) => ({ ...g, inline: false, path: null, line: null, resolvable: false, resolved: false, general: true }));
   return {
     title: pr.title, description: pr.body ?? "", state: pr.state?.toLowerCase(), draft: Boolean(pr.isDraft), author: pr.author?.login ?? "",
-    mine: Boolean(login) && pr.author?.login === login, updated: Date.parse(pr.updatedAt),
+    mine: Boolean(pr.viewerDidAuthor), updated: Date.parse(pr.updatedAt),
     approvedBy, approvedByMe: Boolean(login) && approvedBy.includes(login), canApprove: Boolean(login) && pr.author?.login !== login,
-    commits: (pr.commits ?? []).map((c) => ({
-      sha: c.oid.slice(0, 8), title: c.messageHeadline, author: c.authors?.[0]?.login || c.authors?.[0]?.name || "", at: Date.parse(c.committedDate),
-    })),
     threads: [...general, ...inline].sort((a, b) => (a.notes[0]?.at ?? 0) - (b.notes[0]?.at ?? 0)),
   };
 }
 
-// The commits a line position is relative to. -> { base, start, head, baseRef }
+// The commits a line position is relative to, plus the update that says activity moved.
+// -> { base, start, head, baseRef, updated }
 export async function refs(repo, n) {
   const pr = JSON.parse(await ghApi(repo, `repos/${repo.repo}/pulls/${n}`));
-  return { base: pr.base.sha, start: pr.base.sha, head: pr.head.sha, baseRef: pr.base.ref };
+  return { base: pr.base.sha, start: pr.base.sha, head: pr.head.sha, baseRef: pr.base.ref, updated: Date.parse(pr.updated_at) };
 }
 
 // The PR's files from the API, for when the code can't be fetched into a clone.

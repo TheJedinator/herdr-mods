@@ -52,6 +52,16 @@ export function bodyBlocks(markdown) {
   text(markdown.length);
   return blocks;
 }
+// A comment in one line: disclosures become their titles, Compass metadata and HTML comments
+// are dropped, whitespace collapses. Safe on any body, truncated to `max`.
+export function preview(markdown, max = 180) {
+  const flatten = (list) => list.map((part) => (part.kind === 'details'
+    ? (part.title === 'Compass metadata' ? '' : `${part.title} `)
+    : part.text.replace(/<!--[\s\S]*?-->/g, ' '))).join(' ');
+  const text = flatten(bodyBlocks(String(markdown ?? ''))).replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1).trimEnd()}…`;
+}
 
 // A comment body with its disclosures folded. `expanded` maps a disclosure id to open/closed;
 // `cache` keeps each body's parse between frames.
