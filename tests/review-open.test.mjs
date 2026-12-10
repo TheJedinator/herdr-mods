@@ -27,6 +27,7 @@ test('same PR number and repository basename on different owners or hosts opens 
   await click(url);
   const [[cmd, args]] = calls;
   assert.equal(cmd, 'tab.new'); assert.equal(args.space, 's1'); assert.equal(args.props.review.url, url);
+  assert.equal(args.props.review.title, 'Owner/API#42');
   assert.equal(saved.get(`review.origin:${url.toLowerCase()}`), 'origin');
 });
 test('resume preserves the view; an explicit unresolved request reaches the same tab after a rename', async () => {

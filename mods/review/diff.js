@@ -1011,7 +1011,7 @@ export class Review {
     const header = h_flex().h(40).flex_none().px(14).gap(10).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.detail?.title ?? r.title))
-      .child(div().flex_none().max_w(260).truncate().text_size(11).text_color(t.dim).child(`${this.detail?.author ?? r.author ?? ""} · ${r.branch} → ${r.target}`))
+      .child(div().flex_none().max_w(260).truncate().text_size(11).text_color(t.dim).child([this.detail?.author ?? r.author, (this.pr?.branch ?? r.branch) && `${this.pr?.branch ?? r.branch} → ${this.refs?.baseRef ?? r.target ?? ""}`].filter(Boolean).join(" · ")))
       .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${add}`))
       .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${del}`))
       .when(Boolean(this.local), (e) => e

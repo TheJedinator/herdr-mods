@@ -37,7 +37,7 @@ export async function openRequest(command) {
   const row = hint?.url?.toLowerCase() === key ? hint : {};
   const c = await cloneFor(repo, host);
   run("tab.new", { name, mod: "review", ...(source?.space ? { space: source.space } : {}), props: { review: {
-    ...row, host, repo, number, url: canonical, clone: c?.main ?? null, on: c?.on ?? null, view,
+    ...row, host, repo, number, title: row.title || name, url: canonical, clone: c?.main ?? null, on: c?.on ?? null, view,
   } } });
 }
 
