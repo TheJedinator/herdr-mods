@@ -1,4 +1,4 @@
-import { div } from "gpui-kit";
+import { div, View } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popover, Popup } from "gpui-base";
 import { exec, agents, focused, theme, settings, props, hc, shared, setShared, run, layout } from "herdr";
 import { READ, git, diffRows, numstat, msg, ago, fetchPull, hasCommit, pullRef } from "./lib.js";
@@ -13,11 +13,16 @@ import { fileTree, reviewCommits } from "./navigation.js";
 import { scratchTree, guidePaths, startGuide, readGuide } from "./guide.js";
 import { viewName, overview as overviewView, conversation as threadsView, openThreads as enterThreads, applyThreads as threadsLoaded } from "./threads.js";
 import { backToQueue } from "./open.js";
+import { rawIds, apiIds, reviewed as isReviewed, nextUnreviewed } from "./progress.js";
+import { newId, cantFinish } from "./drafts.js";
 
 const ROW = 20;
 // Below this width the identity row drops its secondary details and the guide takes the body
 // instead of a column squeezing the diff and the file list.
 const WIDE = 960;
+// The inline editor's own heights, stated so the virtual list can size the slot it takes.
+const EDITOR_BAR = 26, EDITOR_BOX = 72, EDITOR_ACT = 30, EDITOR_MSGS = 94;
+const threadHeight = th => Math.min(240, 40 + th.notes.length * 48);
 // A diff line's keys for matching comments: removed lines live on the old side, the rest on the new.
 const keysOf = (x) => (x.kind === "-" ? [`old:${x.old}`] : x.kind === "+" ? [`new:${x.new}`] : [`new:${x.new}`, `old:${x.old}`]);
 const anchorKey = (a) => (a.kind === "-" ? `old:${a.old}` : `new:${a.new}`);
@@ -48,6 +53,12 @@ function colour(rows, path) {
 export class Review {
   constructor(view, cx) {
     this.view = view;
+    const review = this;
+    // Lazy rows cannot own handlers. A retained view owns the editor and its text focus.
+    this.inlineEditor = cx.new(class extends View {
+      render() { return review.sel ? review.composer(theme()) : div(); }
+    });
+    this.refreshEditor = () => { cx.notify(this.inlineEditor); cx.notify(); };
     this.r = props().review;
     this.files = []; this.rows = []; this.open = null; this.sel = null;
     this.threads = []; this.drafts = []; this.reviewing = false;
@@ -64,6 +75,8 @@ export class Review {
     this.commits = []; this.commit = null; this.scopeSequence = 0;
     this.guide = { state: "none" }; this.showGuide = false; this.guideScroll = ScrollHandle.new();
     this.diffScroll = VirtualListScrollHandle.new();
+    this.ids = new Map(); // path -> the content id a reviewed mark holds at
+    // this.editing is a pending comment's id, never its object: a poll replaces the objects.
     this.replyTo = null; this.editing = null; this.fromStop = null;
     this.box = TextareaState.new({ placeholder: "Comment, or a question for Claude…", rows: 3 });
     this.summary = TextareaState.new({ placeholder: "Review summary (optional)", rows: 3 });
@@ -82,10 +95,11 @@ export class Review {
   }
 
   get repo() { return { host: this.r.host, repo: this.r.repo, on: this.r.on }; }
-  get draftKey() { return `review.drafts.${this.r.repo}#${this.r.number}`; }
-  get stopsKey() { return `review.guide.${this.r.repo}#${this.r.number}.${(this.head ?? "").slice(0, 12)}`; }
+  get storageId() { return `${this.r.host === "github.com" ? "" : this.r.host + "/"}${this.r.repo}#${this.r.number}`; }
+  get draftKey() { return `review.drafts.${this.storageId}`; }
+  get stopsKey() { return `review.guide.${this.storageId}.${(this.head ?? "").slice(0, 12)}`; }
   // shortcut: one entry per PR ever opened, never pruned; prune by age if localStorage grows.
-  get detailKey() { return `review.detail:${this.r.repo}#${this.r.number}`; }
+  get detailKey() { return `review.detail:${this.storageId}`; }
   git(args) { return git(this.r.clone, [...READ, ...args], this.r.on); }
 
   // ---- loading ----
@@ -161,11 +175,57 @@ export class Review {
       }
       this.diffBase = base; this.diffHead = head;
       if (!this.files.some((f) => f.path === this.open)) this.open = this.files[0]?.path ?? null;
+      // Reviewed marks belong to the pull request's diff; a single commit's view leaves them.
+      if (!commit) await this.loadIds(base, head, sequence);
+      if (sequence !== this.scopeSequence) return false;
       if (this.open) { this.expandPath(this.open); await this.load(this.open); }
       return sequence === this.scopeSequence;
     } finally {
       if (sequence === this.scopeSequence) this.scopeLoading = false;
     }
+  }
+
+  // The content id of every file in this diff, and the stored marks narrowed to the files
+  // that are still here. A file whose content changed no longer matches, so its mark drops.
+  async loadIds(base, head, sequence) {
+    if (this.api) {
+      this.ids = apiIds(this.files, base);
+    } else {
+      const r = await this.git(["diff", "--raw", "--no-abbrev", "-z", "-M", base, head, "--"]);
+      if (sequence !== this.scopeSequence) return;
+      if (!r.ok) { this.ids = new Map(); return; }
+      this.ids = rawIds(r.out);
+    }
+    const marks = this.marksStored(), kept = {};
+    for (const f of this.files) if (marks[f.path] && marks[f.path] === this.ids.get(f.path)) kept[f.path] = marks[f.path];
+    if (Object.keys(kept).length !== Object.keys(marks).length) this.storeMarks(kept);
+    this.marked = kept;
+  }
+
+  get marksKey() { return `review.marked.${this.r.url ?? `${this.r.host}/${this.r.repo}#${this.r.number}`}`; }
+  marksStored() {
+    try { return JSON.parse(localStorage.getItem(this.marksKey) ?? "{}") ?? {}; } catch { return {}; }
+  }
+  storeMarks(marks) {
+    this.marked = marks;
+    if (Object.keys(marks).length) localStorage.setItem(this.marksKey, JSON.stringify(marks));
+    else localStorage.removeItem(this.marksKey);
+  }
+  reviewed(path) { return isReviewed(this.marked, path, this.ids.get(path)); }
+  // Explicit: only the reviewer's own press marks a file, and only at the content shown.
+  toggleReviewed(path, cx) {
+    if (this.commit || !this.ids.get(path)) return;
+    const marks = { ...this.marksStored() };
+    if (this.reviewed(path)) delete marks[path]; else marks[path] = this.ids.get(path);
+    this.storeMarks(marks); cx.notify();
+  }
+  // Marks this file, then moves to the next one still unmarked, wrapping once. The press
+  // stays on screen as that file's row.
+  markAndNext(path, cx) {
+    if (this.commit || !this.ids.get(path)) return;
+    this.storeMarks({ ...this.marksStored(), [path]: this.ids.get(path) });
+    const next = nextUnreviewed(this.files, this.marked, this.ids, path);
+    if (next) this.pick(next, cx); else cx.notify();
   }
 
   chooseCommit(sha, cx) {
@@ -249,6 +309,7 @@ export class Review {
   }
 
   pick(path, cx) {
+    if (this.showFileList) { this.showFileList = false; cx.notify(); }
     if (this.open === path) return;
     this.open = path; this.rows = []; this.sel = null; cx.notify();
     cx.spawn(async (cx) => { try { await this.load(path); } catch (e) { this.error = msg(e); } cx.notify(); });
@@ -316,20 +377,20 @@ export class Review {
       if (this.commit && !(await this.showCommit(null))) throw new Error("The diff changed: try again.");
       const a = await this.anchorFor(s);
       if (!a) throw new Error(`${s.path}:${s.line} isn't a line of the diff: Open it and pick the line.`);
-      const d = await host.addDraft();
-      this.drafts = [...this.drafts, { id: d.id, local: true, body: s.comment, anchor: a, head: this.refs.head }];
+      this.drafts = [...this.drafts, { id: newId(), local: true, body: s.comment, anchor: a, head: this.refs.head }];
       this.reviewing = true; this.saveLocal(); this.setStopState(s, "accepted");
     }, cx);
   }
 
   // Jumps to a stop's line; with `fill`, its suggested comment goes in the box to edit first.
-  goTo(s, fill, cx) {
+  goTo(s, fill, cx, draft = null) {
     cx.spawn(async (cx) => {
       try {
         if (this.commit && !(await this.showCommit(null))) return;
         if (this.scopeLoading) return;
         const sequence = this.scopeSequence;
         this.view_ = "files";
+        this.showFileList = false;
         // Narrow, the guide owns the body: a stop's jump goes back to the code.
         if (this.compact()) this.showGuide = false;
         this.expandPath(s.path);
@@ -339,9 +400,11 @@ export class Review {
         if (i >= 0) {
           this.sel = { from: i, to: i }; this.editing = null;
           this.diffScroll.scroll_to_item(i, "center");
+          if (draft) { this.editing = draft.id; this.replyTo = null; this.box.set_value(draft.body); this.box.focus(); }
           if (fill && s.comment) { this.box.set_value(s.comment); this.fromStop = s; this.box.focus(); }
+          this.refreshEditor();
         } else this.note = `${s.path}:${s.line} isn't in this diff.`;
-        if (!fill && this.stopState(s) === null) this.setStopState(s, "seen");
+        if (s.id && !fill && this.stopState(s) === null) this.setStopState(s, "seen");
       } catch (e) { this.note = msg(e); }
       cx.notify();
     });
@@ -351,13 +414,17 @@ export class Review {
 
   select(i, shift, cx) {
     if (this.rows[i]?.kind !== "+" && this.rows[i]?.kind !== "-" && this.rows[i]?.kind !== " ") return;
+    // Unsaved text in an open draft editor stays until it is saved or cancelled.
+    if (this.editing && this.sel && i !== this.sel.to) { cx.notify(); return; }
     let sel = shift && this.sel ? { from: Math.min(this.sel.from, i), to: Math.max(this.sel.to, i) } : { from: i, to: i };
     // A range can't cross a hunk header: GitHub only takes lines of one hunk.
     if (this.rows.slice(sel.from, sel.to + 1).some((x) => x.kind === "@")) sel = { from: i, to: i };
     this.sel = sel;
-    this.confirm = null; this.editing = null; this.fromStop = null;
+    this.confirm = null; this.replyTo = null; this.fromStop = null;
+    // The editor is the item after the selected row, so this row keeps its index.
+    this.diffScroll.scroll_to_item(sel.to, "center");
     this.box.focus();
-    cx.notify();
+    this.refreshEditor();
   }
 
   anchor() {
@@ -425,14 +492,11 @@ export class Review {
   addToReview(cx) {
     const body = this.box.value().trim(), a = this.anchor();
     if (!body || !a || this.lineBlocked()) return;
-    this.act(this.reviewing ? "Add to review" : "Start review", async () => {
-      const d = await host.addDraft();
-      this.drafts = [...this.drafts, { id: d.id, local: true, body, anchor: a, head: this.refs.head }];
-      this.reviewing = true; this.saveLocal();
-    }, cx, () => {
-      this.box.set_value(""); this.sel = null;
-      if (this.fromStop) { this.setStopState(this.fromStop, "accepted"); this.fromStop = null; }
-    });
+    if (this.busy) return;
+    this.drafts = [...this.drafts, { id: newId(), local: true, body, anchor: a, head: this.refs.head }];
+    this.reviewing = true; this.saveLocal(); this.box.set_value(""); this.sel = null;
+    if (this.fromStop) { this.setStopState(this.fromStop, "accepted"); this.fromStop = null; }
+    cx.notify();
   }
 
   replyThread(th, box, cx) {
@@ -454,32 +518,26 @@ export class Review {
   }
 
   saveEdit(cx) {
-    const body = this.box.value().trim(), d = this.editing;
-    if (!body || !d) return;
-    this.drafts = this.drafts.map((x) => (x === d ? { ...x, body } : x)); this.saveLocal();
+    const body = this.box.value().trim();
+    if (!body || !this.drafts.some(d => d.id === this.editing)) return;
+    this.drafts = this.drafts.map(d => d.id === this.editing ? { ...d, body } : d); this.saveLocal();
     this.box.set_value(""); this.editing = null; cx.notify();
   }
 
-  removeDraft(d, cx) {
-    this.drafts = this.drafts.filter((x) => x !== d); this.saveLocal(); cx.notify();
+  removeDraft(id, cx) {
+    this.drafts = this.drafts.filter(d => d.id !== id); this.saveLocal(); cx.notify();
   }
 
   discard(cx) {
     this.drafts = []; this.saveLocal(); this.reviewing = false; this.confirm = null; cx.notify();
   }
 
-  // Why Submit can't go now, or null.
+  // Why the review can't be finished now, or null. The menu reads it fresh every frame.
   cantSubmit() {
-    const blocked = this.blocked();
-    if (blocked) return blocked;
-    const body = this.summary.value().trim();
-    if (this.event === "REQUEST_CHANGES" && !body) return "Requesting changes needs a summary.";
-    if (this.event === "COMMENT" && !this.drafts.length && !body) return "Nothing to submit yet: add a comment or a summary.";
-    // Pending comments are line numbers of the version they were written on.
-    if (this.drafts.some((d) => d.head && d.head !== this.refs.head)) {
-      return "Some pending comments were written on an older version: remove and redo them.";
-    }
-    return null;
+    return cantFinish({
+      blocked: this.blocked(), detail: this.detail, event: this.event, drafts: this.drafts,
+      summary: this.summary.value(), refsHead: this.refs?.head ?? null,
+    });
   }
 
   submit(cx) {
@@ -490,10 +548,6 @@ export class Review {
     this.act("Submit review", () => host.submitReview(this.repo, this.r.number, this.refs, drafts, body, event), cx, (cx) => {
       this.drafts = []; this.reviewing = false; this.saveLocal(); this.summary.set_value(""); this.loadRequest(cx);
     });
-  }
-
-  approve(cx) {
-    this.act("Approve", () => host.approve(this.repo, this.r.number), cx, (cx) => this.loadRequest(cx));
   }
 
   // Pulls the PR's latest commits into the hidden refs and reloads.
@@ -585,32 +639,58 @@ export class Review {
       .child(this.code(x, t));
   }
 
+  // Line of a pending comment: the number GitHub posts it on.
+  draftAt(d) { return `${d.anchor.path}:${d.anchor.kind === "-" ? d.anchor.old : d.anchor.new}`; }
+
+  // Opens the inline editor on a pending comment's line, ready to change its text.
+  editDraft(d, cx) {
+    const a = d.anchor;
+    this.menu = false;
+    this.goTo({ path: a.path, line: a.kind === "-" ? a.old : a.new, side: a.kind === "-" ? "old" : "new" }, false, cx, d);
+  }
+
+  // The finish preflight: the summary, every pending comment to change or drop, then how it
+  // is sent. The choices follow the pull request as last read, so a merged or closed PR, my
+  // own PR, or an approval I already gave cannot be sent into.
   submitMenu(t) {
-    const choices = [["COMMENT", "Comment", "General feedback"], ["APPROVE", "Approve", "Comments and your approval"],
-      ["REQUEST_CHANGES", "Request changes", "Must be addressed before merging"]];
-    const panel = v_flex().id("rv-submit-panel").w(360).p(12).gap(8).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
+    const d = this.detail, why = this.cantSubmit();
+    const canReview = Boolean(d?.canApprove);
+    const choices = [["COMMENT", "Comment", "General feedback", false],
+      ["APPROVE", "Approve", d?.approvedByMe ? "Already approved" : "Comments and your approval", !canReview || Boolean(d?.approvedByMe)],
+      ["REQUEST_CHANGES", "Request changes", "Must be addressed before merging", !canReview]];
+    const panel = v_flex().id("rv-submit-panel").w(420).max_h(560).p(12).gap(8).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
       // A press anywhere else closes it. The handler sits on this plain element: a Popup
       // takes no pointer handlers of its own.
       .on_mouse_down_out((_e, cx) => { this.menu = false; cx.notify(); })
-      .child(div().text_size(12).font_semibold().child(`Submit review · ${this.drafts.length} pending`))
+      .child(div().text_size(12).font_semibold().child(`Finish review · ${this.drafts.length} draft${this.drafts.length === 1 ? "" : "s"}`))
       .child(div().id("rv-summary").rounded(6).border_1().border_color(t.border).p(6).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(Textarea.new(this.summary).w_full().text_size(12).text_color(t.foreground)))
-      .children(choices.map(([k, label, hint]) => h_flex().id(`rv-ev-${k}`).gap(8).items_center().px(4).py(3).rounded(5).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.event = k; cx.notify(); })
+      .when(this.drafts.length > 0, (e) => e.child(v_flex().id("rv-drafts").max_h(200).overflow_y_scrollbar().gap(4)
+        .children(this.drafts.map((x, i) => v_flex().id(`rv-draft-${i}`).gap(4).p(6).rounded(6).bg(t.raised)
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.accent).child(this.draftAt(x)))
+            .child(div().id(`rv-draft-ed-${i}`).flex_none().text_size(11).text_color(t.accent).cursor_pointer()
+              .on_click((_e, cx) => this.editDraft(x, cx)).child("Edit"))
+            .child(div().id(`rv-draft-rm-${i}`).flex_none().text_size(11).text_color(t.dim).cursor_pointer()
+              .on_click((_e, cx) => this.removeDraft(x.id, cx)).child("Remove")))
+          .child(div().text_size(11.5).child(x.body))))))
+      .children(choices.map(([k, label, hint, off]) => h_flex().id(`rv-ev-${k}`).gap(8).items_center().px(4).py(3).rounded(5)
+        .when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.event = k; cx.notify(); }))
+        .when(off, (e) => e.opacity(0.5))
         .child(div().size(12).flex_none().rounded(6).border_1().border_color(this.event === k ? t.accent : t.dim)
           .when(this.event === k, (e) => e.bg(t.accent)))
         .child(div().text_size(12).child(label))
         .child(div().text_size(10.5).text_color(t.dim).child(hint))))
-      .when(Boolean(this.cantSubmit()), (e) => e.child(div().text_size(11).text_color(t.blocked).child(this.cantSubmit())))
-      .child(h_flex().justify_end().child(this.button(t, "rv-submit-go", "Submit review", (cx) => this.submit(cx),
-        { primary: true, disabled: Boolean(this.busy) || Boolean(this.cantSubmit()) })));
+      .when(Boolean(why), (e) => e.child(div().text_size(11).text_color(t.blocked).child(why)))
+      .child(h_flex().justify_end().child(this.button(t, "rv-submit-go", this.busy === "Submit review" ? "Submitting…" : "Submit review",
+        (cx) => this.submit(cx), { primary: true, disabled: Boolean(this.busy) || Boolean(why) })));
     // A Popup, not a Popover: the base Popover owns the keyboard (Space activates and
     // dismisses it), which closed this form mid-word and blurred the summary. A Popup owns
     // nothing, so the textarea keeps every key; the trigger and the outside press are ours.
     return Popup.new("rv-submit", div().id("rv-submit-trigger").flex_none().h(26).px(10).flex().items_center().gap(6).rounded(6).text_size(11.5)
         .bg(t.solid).text_color(t.solid_foreground).cursor_pointer().on_click((_e, cx) => { this.menu = !this.menu; cx.notify(); })
-        .child(this.reviewing ? "Submit review ▾" : "Review ▾"))
+        .child(`Finish review · ${this.drafts.length} draft${this.drafts.length === 1 ? "" : "s"} ▾`))
       .anchor("top_right")
       .when(Boolean(this.menu), (e) => e.content(panel));
   }
@@ -775,27 +855,6 @@ export class Review {
     }, { disabled: Boolean(this.busy) && g.state !== "ready", tooltip: g.state === "failed" ? g.error : "Claude walks you through the change: what to read first and what to check" });
   }
 
-  // The review actions that apply now. A merged PR has none: its review is history.
-  reviewActions(t) {
-    const d = this.detail, approved = d?.approvedByMe;
-    if (!this.pr?.open) return [];
-    if (this.pr?.mine || this.pr?.merged) return [];
-    if (this.reviewing) {
-      return [
-        this.submitMenu(t),
-        this.button(t, "rv-discard", this.confirm === "discard" ? "Discard all pending?" : "Discard",
-          (cx) => { if (this.confirm === "discard") this.discard(cx); else { this.confirm = "discard"; cx.notify(); } },
-          { danger: this.confirm === "discard", disabled: Boolean(this.busy) }),
-      ];
-    }
-    return [
-      this.button(t, "rv-start-review", "Start review", (cx) => { this.reviewing = true; cx.notify(); },
-        { primary: true, tooltip: "Collect line comments as pending and post them together" }),
-      this.button(t, "rv-approve", this.busy === "Approve" ? "Approving…" : approved ? "✓ Approved" : "Approve", (cx) => this.approve(cx),
-        { disabled: Boolean(this.busy) || !d || approved || !d.canApprove, tooltip: approved ? "Dismiss an approval on GitHub's website" : null }),
-    ];
-  }
-
   // The author's primary action: the merge, with its confirmation in place.
   mergeAction(t) {
     const p = this.pr;
@@ -828,7 +887,11 @@ export class Review {
   extraTools(t) {
     const origin = Boolean(shared(`review.origin:${this.r.url?.toLowerCase()}`));
     return [
-      ...this.reviewActions(t).slice(1),
+      this.drafts.length > 0 && this.button(t, "rv-discard", this.confirm === "discard" ? "Discard all drafts?" : "Discard drafts…",
+        cx => { if (this.confirm === "discard") this.discard(cx); else { this.confirm = "discard"; cx.notify(); } },
+        { danger: this.confirm === "discard", disabled: Boolean(this.busy) }),
+      this.compact() && this.reviewersChip(t),
+      this.guideButton(t),
       ...(this.pr?.merged ? this.mergedActions(t) : this.authorActions(t)),
       Boolean(this.local) && this.button(t, "rv-local", "Go to worktree", (cx) => this.goToLocal(cx), { disabled: Boolean(this.busy), tooltip: this.local }),
       Boolean(this.local) && this.button(t, "rv-diffr", "diffr", () => openDiffr(this.local, this.r.on), { tooltip: "Review the worktree's changes in diffr beside its agent" }),
@@ -863,7 +926,7 @@ export class Review {
     const where = [author, branch && target ? `${branch} → ${target}` : branch ?? target].filter(Boolean).join(" · ");
     const extras = this.extraTools(t);
     const status = this.busy ? `${this.busy}…` : this.pr?.merged ? "Merged" : this.pr && !this.pr.open ? "Closed" : this.pr?.status;
-    const primary = this.mergeAction(t) ?? this.reviewActions(t)[0] ?? null;
+    const primary = this.pr?.open && !this.pr.mine ? this.submitMenu(t) : this.mergeAction(t);
     return h_flex().h(40).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
       .child(v_flex().flex_1().min_w(0).gap(1)
@@ -873,11 +936,9 @@ export class Review {
         .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${this.files.reduce((n, f) => n + f.add, 0)}`))
         .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${this.files.reduce((n, f) => n + f.del, 0)}`)))
       .when((room || !this.pr?.open) && Boolean(status), (e) => e.child(div().flex_none().max_w(180).truncate().text_size(11).text_color(t.dim).child(status)))
-      .when(Boolean(this.reviewing) && !this.pr?.mine, (e) => e.child(div().flex_none().px(8).py(2).rounded(10).bg(t.accent + "30").text_size(11).text_color(t.accent)
-        .child(`Reviewing · ${this.drafts.length} pending`)))
       .when(Boolean(primary), (e) => e.child(primary))
       .when(stale, (e) => e.child(this.button(t, "rv-update", "Update", (cx) => this.update(cx), { primary: true, tooltip: "New commits were pushed: fetch them" })))
-      .children([this.checksChip(t), this.reviewersChip(t), this.guideButton(t)].filter(Boolean))
+      .children([this.checksChip(t), room && this.reviewersChip(t)].filter(Boolean))
       .when(extras.length > 0, (e) => e.child(this.overflowMenu(t, extras)));
   }
 
@@ -934,55 +995,153 @@ export class Review {
         .child(Scrollbar.vertical("rv-guide-list").absolute().inset_0()));
   }
 
-  // Under the diff while lines are selected: what's already said there, then the comment box.
-  composer(t) {
-    const a = this.sel && this.anchor();
-    if (!a) {
-      return div().flex_none().px(12).py(8).border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
-        .child("Click a line (shift-click for a range) to comment or ask Claude.");
+  fileThreads() {
+    if (this.commit || this.scopeLoading || !this.threads.length || this.blocked()) return null;
+    const { rows, threads, open } = this;
+    if (this.threadRows?.rows === rows && this.threadRows.threads === threads && this.threadRows.open === open) return this.threadRows.byRow;
+    const anchors = new Map(), byRow = new Map();
+    for (const th of threads) {
+      if (th.path !== open || th.outdated || th.resolved || th.line == null) continue;
+      const key = `${th.side}:${th.line}`;
+      if (!anchors.has(key)) anchors.set(key, []);
+      anchors.get(key).push(th);
     }
+    if (anchors.size) rows.forEach((row, i) => {
+      if (row.kind === "@") return;
+      for (const key of keysOf(row)) {
+        const group = anchors.get(key);
+        if (group) byRow.set(i, (byRow.get(i) ?? []).concat(group));
+      }
+    });
+    this.threadRows = { rows, threads, open, byRow: byRow.size ? byRow : null };
+    return this.threadRows.byRow;
+  }
+
+  inlineThread(t, th) {
+    return v_flex().id(`rv-open-${th.id}`).w_full().h(threadHeight(th)).flex_none().pl(32).pr(12).py(6).gap(3)
+      .bg(t.surface).border_l(2).border_color(t.blocked)
+      .child(div().text_size(10.5).text_color(t.blocked).child("Unresolved"))
+      .child(v_flex().id(`rv-notes-${th.id}`).flex_1().min_h(0).overflow_y_scrollbar().gap(4)
+        .children(th.notes.map((note, i) => v_flex().flex_none().gap(2)
+          .child(div().text_size(11).font_semibold().child(note.author))
+          .child(div().text_size(12).child(TextView.markdown(`rv-inline-${th.id}-${i}`, note.body || " ").scrollable(false))))));
+  }
+
+  selectedThreads() {
+    if (!this.sel || this.commit || this.scopeLoading || this.blocked()) return [];
+    const keys = keysOf(this.rows[this.sel.to]);
+    return this.threads.filter(th => th.path === this.open && !th.outdated && keys.includes(`${th.side}:${th.line}`));
+  }
+
+  diffList(t, marks) {
+    const rows = this.rows, slot = this.sel && this.anchor() ? this.sel.to + 1 : -1;
+    const count = rows.length + (slot >= 0 ? 1 : 0);
+    let sizes = ROW;
+    const byRow = this.fileThreads();
+    if (slot >= 0 || byRow) {
+      const height = slot >= 0 ? this.editorHeight() : 0;
+      if (this.slot?.index !== slot || this.slot.count !== count || this.slot.height !== height || this.slot.byRow !== byRow) {
+        const heights = Array(count).fill(ROW);
+        if (slot >= 0) heights[slot] = height;
+        if (byRow) for (const [i, group] of byRow) {
+          if (i + 1 !== slot) heights[i + (slot >= 0 && i >= slot ? 1 : 0)] += group.reduce((sum, th) => sum + threadHeight(th), 0);
+        }
+        this.slot = { index: slot, count, height, heights, byRow };
+      }
+      sizes = this.slot.heights;
+    }
+    const index = i => slot >= 0 && i > slot ? i - 1 : i;
+    return v_virtual_list("rv-diff", count, sizes, i => i === slot ? "editor" : String(index(i)), range => {
+      const shown = [];
+      for (let i = range.start; i < range.end; i++) {
+        if (i === slot) { shown.push(div().w_full().h_full().child(this.inlineEditor)); continue; }
+        const n = index(i), row = this.row(rows[n], n, t, marks), group = n + 1 !== slot && byRow?.get(n);
+        shown.push(group ? v_flex().w_full().child(row).children(group.map(th => this.inlineThread(t, th))) : row);
+      }
+      return shown;
+    }).on_item_click((key, cx) => { if (key !== "editor") this.select(Number(key), this.shift, cx); }).track_scroll(this.diffScroll).size_full();
+  }
+
+  // The inline editor's home: the threads and pending comments on the selected line, the box,
+  // and what Save pending / Post now do. Drawn as a list item right after its row, so its
+  // height is stated and the rows above never move.
+  editorHeight() {
+    const a = this.sel && this.anchor();
+    if (!a) return 0;
     const key = anchorKey(a);
-    const here = this.commit ? [] : this.threads.filter((th) => th.path === this.open && `${th.side}:${th.line}` === key);
+    const n = this.selectedThreads().length
+      + this.drafts.filter((d) => d.anchor.path === this.open && anchorKey(d.anchor) === key).length;
+    return 40 + EDITOR_BAR + EDITOR_BOX + EDITOR_ACT + (n ? 8 + EDITOR_MSGS : 0) + (this.lineBlocked() ? 32 : 0);
+  }
+
+  // The editor under the selected row.
+  composer(t) {
+    const a = this.anchor();
+    if (!a) return div();
+    const key = anchorKey(a);
+    const here = this.selectedThreads();
     const pending = this.commit ? [] : this.drafts.filter((d) => d.anchor.path === this.open && anchorKey(d.anchor) === key);
     const blocked = this.lineBlocked(), canPost = !blocked && !this.busy;
-    return v_flex().flex_none().max_h(360).border_t(1).border_color(t.border).bg(t.surface)
-      .child(h_flex().px(12).pt(8).gap(8).items_center()
+    const editing = this.editing && this.drafts.find(d => d.id === this.editing);
+    return v_flex().w_full().flex_none().gap(8).p(8).bg(t.surface).border_t(1).border_color(t.border)
+      .on_click(() => this.refreshEditor())
+      .child(h_flex().h(EDITOR_BAR).gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.accent).child(this.where()))
-        .child(div().id("rv-sel-x").text_size(11).text_color(t.dim).cursor_pointer().on_click((_e, cx) => { this.sel = null; cx.notify(); }).child("Esc ✕")))
-      .when(here.length + pending.length > 0, (e) => e.child(v_flex().id("rv-here").max_h(160).overflow_y_scrollbar().px(12).pt(6).gap(6)
+        .when(Boolean(editing), (e) => e.child(div().flex_none().text_size(10.5).px(5).rounded(4).bg(t.accent + "30").text_color(t.accent).child("editing a draft")))
+        .child(div().id("rv-sel-x").flex_none().text_size(11).text_color(t.dim).cursor_pointer()
+          .on_click((_e, cx) => this.closeEditor(cx)).child("Esc ✕")))
+      .when(here.length + pending.length > 0, (e) => e.child(v_flex().id("rv-here").h(EDITOR_MSGS).overflow_y_scrollbar().gap(6)
         .children(here.map((th, i) => v_flex().gap(4).p(6).rounded(6).border_1().border_color(this.replyTo === th ? t.accent : t.border)
           .children(th.notes.map((n, k) => v_flex().gap(2)
             .child(h_flex().gap(6).text_size(10.5).child(div().font_semibold().child(n.author)).child(div().text_color(t.dim).child(ago(n.at))))
             .child(div().text_size(11.5).child(TextView.markdown(`rv-h-${th.id}-${k}`, n.body || " ")))))
           .child(h_flex().gap(12).text_size(11)
             .child(div().id(`rv-th-reply-${i}`).text_color(t.accent).cursor_pointer()
-              .on_click((_e, cx) => { this.replyTo = this.replyTo === th ? null : th; this.editing = null; this.box.focus(); cx.notify(); })
+              .on_click((_e, cx) => { this.editing = null; this.replyTo = this.replyTo === th ? null : th; this.box.focus(); cx.notify(); })
               .child(this.replyTo === th ? "Cancel reply" : "Reply"))
             .child(div().id(`rv-th-res-${i}`).text_color(t.muted).cursor_pointer()
               .on_click((_e, cx) => this.resolveThread(th, cx)).child(th.resolved ? "Unresolve" : "Resolve"))
             .when(th.resolved, (e) => e.child(div().text_color(t.ansi2).child("resolved"))))))
         .children(pending.map((d, i) => h_flex().gap(6).items_start()
-          .child(div().flex_none().text_size(10.5).px(5).rounded(4).bg(t.accent + "30").text_color(t.accent).child(this.editing === d ? "editing" : "pending"))
+          .child(div().flex_none().text_size(10.5).px(5).rounded(4).bg(t.accent + "30").text_color(t.accent).child(this.editing === d.id ? "editing" : "draft"))
           .child(div().flex_1().min_w(0).text_size(11.5).child(d.body))
           .child(div().id(`rv-ed-${i}`).flex_none().text_size(11).text_color(t.accent).cursor_pointer()
-            .on_click((_e, cx) => { this.editing = d; this.replyTo = null; this.box.set_value(d.body); this.box.focus(); cx.notify(); }).child("Edit"))
-          .child(div().id(`rv-rm-${i}`).flex_none().text_size(11).text_color(t.dim).cursor_pointer().on_click((_e, cx) => this.removeDraft(d, cx)).child("✕"))))))
-      .child(div().px(12).pt(6).child(div().id("rv-box").rounded(6).border_1().border_color(t.accent).p(6).cursor_text()
+            .on_click((_e, cx) => this.editDraft(d, cx)).child("Edit"))
+          .child(div().id(`rv-rm-${i}`).flex_none().text_size(11).text_color(t.dim).cursor_pointer()
+            .on_click((_e, cx) => this.removeDraft(d.id, cx)).child("✕"))))))
+      .child(div().h(EDITOR_BOX).child(div().id("rv-box").h_full().rounded(6).border_1().border_color(t.accent).p(6).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(Textarea.new(this.box).w_full().text_size(12).text_color(t.foreground))))
-      .when(Boolean(blocked), (e) => e.child(div().px(12).pt(4).text_size(11).text_color(t.blocked).child(blocked)))
-      .child(h_flex().px(12).py(8).gap(8).items_center()
+        .child(Textarea.new(this.box).w_full().h_full().text_size(12).text_color(t.foreground))))
+      .when(Boolean(blocked), (e) => e.child(div().text_size(11).text_color(t.blocked).child(blocked)))
+      .child(h_flex().h(EDITOR_ACT).gap(8).items_center()
         .child(this.button(t, "rv-ask", "Ask Claude", (cx) => this.ask(cx), { disabled: Boolean(this.busy), tooltip: "Send these lines and your text to Claude" }))
         .child(div().flex_1())
         .when(Boolean(this.replyTo), (e) => e
           .child(this.button(t, "rv-reply-go", "Reply", (cx) => this.replyThread(this.replyTo, this.box, cx), { primary: true, disabled: Boolean(this.busy), tooltip: "Post a reply in this thread now" })))
-        .when(Boolean(this.editing), (e) => e
-          .child(this.button(t, "rv-edit-x", "Cancel", (cx) => { this.editing = null; this.box.set_value(""); cx.notify(); }))
-          .child(this.button(t, "rv-edit-go", "Save pending comment", (cx) => this.saveEdit(cx), { primary: true })))
-        .when(!this.replyTo && !this.editing, (e) => e
-          .child(this.button(t, "rv-single", "Add single comment", (cx) => this.single(cx), { disabled: !canPost, tooltip: "Post now" }))
-          .child(this.button(t, "rv-draft", this.reviewing ? "Add review comment" : "Start a review", (cx) => this.addToReview(cx),
-            { primary: true, disabled: !canPost, tooltip: "Pending until you submit the review" }))));
+        .when(Boolean(editing), (e) => e
+          .child(this.button(t, "rv-edit-x", "Cancel", (cx) => this.closeEditor(cx)))
+          .child(this.button(t, "rv-edit-go", "Save draft", (cx) => this.saveEdit(cx), { primary: true })))
+        .when(!this.replyTo && !editing, (e) => e
+          .child(this.button(t, "rv-single", "Post now", (cx) => this.single(cx), { disabled: !canPost, tooltip: "Posts this comment on its own, not in the review" }))
+          .child(this.button(t, "rv-draft", "Add to review", (cx) => this.addToReview(cx),
+            { primary: true, disabled: !canPost, tooltip: "Kept as a draft until you finish the review" }))));
+  }
+
+  // A bar under the diff when no line is selected: where the review stands, and what it can do.
+  hintBar(t) {
+    const marked = this.files.filter((f) => this.reviewed(f.path)).length;
+    return h_flex().flex_none().px(12).py(6).gap(10).items_center().border_t(1).border_color(t.border)
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+        .child("Click a line (shift-click for a range) to comment in place."))
+      .child(div().flex_none().text_size(11).text_color(t.muted).child(`${marked}/${this.files.length} reviewed`))
+      .child(this.button(t, "rv-mark", this.reviewed(this.open) ? "✓ Reviewed · mark next" : "Mark reviewed & next",
+        (cx) => this.markAndNext(this.open, cx), { disabled: Boolean(this.commit) || !this.ids.get(this.open), tooltip: "Mark this revision and open the next unreviewed file" }));
+  }
+
+  // Leaves the editor without keeping text: back to the row, keyboard to the pane.
+  closeEditor(cx) {
+    this.sel = null; this.editing = null; this.replyTo = null; this.box.set_value("");
+    this.view.handle.focus(); cx.notify();
   }
 
   commitPicker(t) {
@@ -1007,9 +1166,10 @@ export class Review {
   fileList(t, draftFiles, threadFiles) {
     const rows = this.fileMode === "tree" ? fileTree(this.files, this.collapsed)
       : this.files.map((file) => ({ kind: "file", name: file.path, path: file.path, depth: 0, add: file.add, del: file.del, file }));
-    return v_flex().w(280).h_full().flex_none().min_h(0).border_r(1).border_color(t.border)
+    return v_flex().when(this.compact(), e => e.w_full()).when(!this.compact(), e => e.w(280)).h_full().flex_none().min_h(0).border_r(1).border_color(t.border)
       .child(h_flex().h(34).flex_none().px(8).gap(6).items_center()
         .child(div().flex_1().text_size(11).text_color(t.dim).child(`${this.files.length} files`))
+        .when(this.compact(), e => e.child(this.button(t, "rv-close-files", "Back to diff", cx => { this.showFileList = false; cx.notify(); })))
         .children(["list", "tree"].map((mode) => this.button(t, `rv-files-${mode}`, mode === "list" ? "List" : "Tree", (cx) => {
           this.fileMode = mode; setShared("review.fileMode", mode); cx.notify();
         }, { primary: this.fileMode === mode }))))
@@ -1018,14 +1178,20 @@ export class Review {
           .children(rows.map((row) => {
             const folder = row.kind === "folder";
             const nd = !this.commit && draftFiles.get(row.path), nt = !this.commit && threadFiles.get(row.path);
+            const done = !folder && this.reviewed(row.path);
             return h_flex().id(`rv-${row.kind}-${row.path}`).h(26).flex_none().pl(8 + row.depth * 12).pr(8).gap(6).items_center().rounded(6).cursor_pointer()
               .when(!folder && this.open === row.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => {
                 if (folder) { if (this.collapsed.has(row.path)) this.collapsed.delete(row.path); else this.collapsed.add(row.path); cx.notify(); }
                 else this.pick(row.path, cx);
               }).tooltip(folder ? `${row.path} · ${row.count} changed files` : row.file.oldPath ? `${row.file.oldPath} → ${row.path}` : row.path)
+              .when(!folder && !this.commit, (e) => e.child(div().id(`rv-mark-${row.path}`).w(12).flex_none().text_center().text_color(done ? t.ansi2 : t.dim)
+                .hover((s) => s.text_color(done ? t.ansi2 : t.accent))
+                .on_click((ev, cx) => { cx.stop_propagation?.(); this.toggleReviewed(row.path, cx); })
+                .tooltip(done ? "Reviewed: press to unmark" : "Mark reviewed")
+                .child(done ? "✓" : "○")))
               .when(folder, (e) => e.child(div().flex_none().text_color(t.dim).child(row.closed ? "▸" : "▾")))
-              .child(div().flex_1().min_w(0).truncate().text_size(12).child(row.name))
+              .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(done ? t.muted : t.foreground).child(row.name))
               .when(folder, (e) => e.child(div().text_size(10.5).text_color(t.dim).child(String(row.count))))
               .when(Boolean(nd), (e) => e.child(div().text_size(10.5).text_color(t.accent).child(`●${nd}`)))
               .when(Boolean(nt), (e) => e.child(div().text_size(10.5).text_color(t.muted).child(`◆${nt}`)))
@@ -1063,6 +1229,7 @@ export class Review {
 
     const diff = v_flex().flex_1().h_full().min_w(0).min_h(0)
       .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
+        .when(this.compact(), e => e.child(this.button(t, "rv-pick-file", "Choose file", cx => { this.showFileList = true; cx.notify(); })))
         .child(div().flex_1().min_w(0).truncate().child(this.file(this.open)?.oldPath ? `${this.file(this.open).oldPath} → ${this.open}` : (this.open ?? "")))
         .when(!this.api, (e) => e.child(div().id("rv-full").flex_none().px(8).py(1).rounded(5).border_1().border_color(this.full ? t.accent : t.border)
           .text_color(this.full ? t.accent : t.muted).cursor_pointer().tooltip("Show the whole file around the changes")
@@ -1076,15 +1243,14 @@ export class Review {
       .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(11.5)
         .child(div().id("rv-diff-x").size_full().overflow_x_scrollbar()
           .child(div().w_full().min_w(this.width ?? 300).h_full()
-            .child(v_virtual_list("rv-diff", this.rows.length, ROW, (i) => String(i),
-              (range) => this.rows.slice(range.start, range.end).map((x, k) => this.row(x, range.start + k, t, marks)))
-              .on_item_click((key, cx) => this.select(Number(key), this.shift, cx)).track_scroll(this.diffScroll).size_full())))
+            .child(this.diffList(t, marks))))
         .child(Scrollbar.vertical("rv-diff").viewport_from_layout().absolute().inset_0()))
-      .child(this.composer(t));
+      .when(!this.sel, (e) => e.child(this.hintBar(t)));
 
     const body = this.view_ === "threads" ? threadsView(this, t)
       : this.view_ === "overview" ? overviewView(this, t)
-      : h_flex().flex_1().min_h(0).items_start().child(this.fileList(t, draftFiles, threadFiles)).child(diff);
+      : this.compact() && this.showFileList ? this.fileList(t, draftFiles, threadFiles)
+      : h_flex().flex_1().min_h(0).items_start().when(!this.compact(), e => e.child(this.fileList(t, draftFiles, threadFiles))).child(diff);
     // Narrow: the guide takes the body instead of a column that squeezes the diff and the
     // file list. Its stops still jump to code, which closes it again (goTo).
     const room = this.compact();

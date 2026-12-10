@@ -201,12 +201,8 @@ export async function files(repo, n) {
   const list = await ghList(repo, `repos/${repo.repo}/pulls/${n}/files?per_page=100`);
   return list.map((f) => ({
     path: f.filename, ...(f.previous_filename ? { oldPath: f.previous_filename } : {}),
-    add: f.additions ?? 0, del: f.deletions ?? 0, binary: typeof f.patch !== "string", patch: f.patch ?? null,
+    sha: f.sha, add: f.additions ?? 0, del: f.deletions ?? 0, binary: typeof f.patch !== "string", patch: f.patch ?? null,
   }));
-}
-
-export function approve(repo, n) {
-  return gh(repo, ["pr", "review", String(n), ...ghR(repo), "--approve"], true);
 }
 
 // A reply in a thread; general comments have no threads, so they get a new comment.
@@ -243,11 +239,6 @@ function lineCommentBody(a, body) {
 export function lineComment(repo, n, r, a, body) {
   return send(repo, "POST", `repos/${repo.repo}/pulls/${n}/comments`, { ...lineCommentBody(a, body), commit_id: r.head });
 }
-
-// Pending comments stay in the pane (and shared state) until the review is submitted.
-export const addDraft = async () => ({ id: `local-${Date.now()}`, local: true });
-export const deleteDraft = async () => {};
-export const updateDraft = async () => {};
 
 // Submits the review: event is "COMMENT", "APPROVE" or "REQUEST_CHANGES".
 export function submitReview(repo, n, r, drafts, body, event) {
