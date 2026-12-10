@@ -1,5 +1,11 @@
+import random
+
+MAX_DELAY = 30
+
+
 def backoff(attempt):
-    return 2 ** attempt
+    base = min(MAX_DELAY, 2 ** attempt)
+    return base * random.uniform(0.5, 1.0)
 
 
 def run(job, attempts=5, sleep=None):
