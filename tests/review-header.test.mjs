@@ -28,7 +28,7 @@ const natives = {
     Scrollbar: { vertical: chain, horizontal: chain }, ScrollHandle: { new: chain },
     v_virtual_list: chain, VirtualListScrollHandle: { new: chain },
     Popover: { new: () => { const p = element(); p.trigger = (node) => { p.child(node); return p; }; return p; } },
-    Popup: { new: chain },
+    Popup: { new: (_id, trigger) => element().child(trigger) },
   },
   herdr: Object.fromEntries(['agents', 'appHome', 'checking', 'exec', 'focused', 'hc', 'home', 'knownAgents', 'layout', 'nextCommand', 'notify', 'panes', 'pickFolder', 'props', 'readTextFile', 'run', 'setBadge', 'setShared', 'settings', 'shared', 'spaces', 'terminals', 'theme', 'window']
     .map((name) => [name, (...args) => services[name]?.(...args)])),
@@ -81,14 +81,14 @@ test('the header is two rows: identity then tabs, with the tools behind ⋯', ()
   assert.ok(shown.has('rv-view-overview') && shown.has('rv-view-files') && shown.has('rv-view-threads'));
   assert.ok(!shown.has('rv-unresolved'), 'no second unresolved control beside the tabs');
   assert.ok(shown.has('rv-more-trigger'), 'occasional tools live in ⋯ at every width');
-  assert.ok(shown.has('rv-start-review'), 'the state action is in row one');
+  assert.ok(shown.has('rv-submit-trigger'), 'the review preflight is in row one');
   for (const id of ['rv-web', 'rv-claude', 'rv-checkout']) assert.ok(!shown.has(id), `${id} is not a header row control`);
 });
 
-test('a reviewer sees Start review as the state action; author tools stay in ⋯', () => {
+test('a reviewer goes directly to preflight; secondary tools stay in ⋯', () => {
   const r = arrived(review(), {});
   const shown = ids(r.render(cx));
-  assert.ok(shown.has('rv-start-review'));
+  assert.ok(shown.has('rv-submit-trigger'));
   const tools = ids(r.extraTools(r.pal ? new Proxy({}, { get: () => '#123456' }) : {}));
   assert.ok(tools.has('rv-checkout') && tools.has('rv-web') && tools.has('rv-claude'));
 });
@@ -103,12 +103,11 @@ test('an author with open feedback sees the conversation before a merge offer', 
 test('a merged PR has no review or merge action; its cleanup lives in ⋯', () => {
   const r = arrived(review(), { mine: true, merged: true, open: false });
   const shown = ids(r.render(cx));
-  for (const id of ['rv-start-review', 'rv-approve', 'rv-merge', 'rv-merge-go']) assert.ok(!shown.has(id), `${id} is gone`);
+  for (const id of ['rv-submit-trigger', 'rv-merge', 'rv-merge-go']) assert.ok(!shown.has(id), `${id} is gone`);
   const r2 = arrived(review(), { mine: true, merged: true, open: false });
   r2.local = '/w';
   const tools = ids(r2.extraTools({}));
   assert.ok(tools.has('rv-cleanup'));
-  assert.equal(r.reviewActions({}).length, 0);
 });
 
 test('narrow drops the identity details and gives the guide the body instead of a column', () => {

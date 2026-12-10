@@ -492,10 +492,6 @@ export class Review {
     });
   }
 
-  approve(cx) {
-    this.act("Approve", () => host.approve(this.repo, this.r.number), cx, (cx) => this.loadRequest(cx));
-  }
-
   // Pulls the PR's latest commits into the hidden refs and reloads.
   update(cx) {
     this.sel = null;
@@ -775,27 +771,6 @@ export class Review {
     }, { disabled: Boolean(this.busy) && g.state !== "ready", tooltip: g.state === "failed" ? g.error : "Claude walks you through the change: what to read first and what to check" });
   }
 
-  // The review actions that apply now. A merged PR has none: its review is history.
-  reviewActions(t) {
-    const d = this.detail, approved = d?.approvedByMe;
-    if (!this.pr?.open) return [];
-    if (this.pr?.mine || this.pr?.merged) return [];
-    if (this.reviewing) {
-      return [
-        this.submitMenu(t),
-        this.button(t, "rv-discard", this.confirm === "discard" ? "Discard all pending?" : "Discard",
-          (cx) => { if (this.confirm === "discard") this.discard(cx); else { this.confirm = "discard"; cx.notify(); } },
-          { danger: this.confirm === "discard", disabled: Boolean(this.busy) }),
-      ];
-    }
-    return [
-      this.button(t, "rv-start-review", "Start review", (cx) => { this.reviewing = true; cx.notify(); },
-        { primary: true, tooltip: "Collect line comments as pending and post them together" }),
-      this.button(t, "rv-approve", this.busy === "Approve" ? "Approving…" : approved ? "✓ Approved" : "Approve", (cx) => this.approve(cx),
-        { disabled: Boolean(this.busy) || !d || approved || !d.canApprove, tooltip: approved ? "Dismiss an approval on GitHub's website" : null }),
-    ];
-  }
-
   // The author's primary action: the merge, with its confirmation in place.
   mergeAction(t) {
     const p = this.pr;
@@ -828,7 +803,11 @@ export class Review {
   extraTools(t) {
     const origin = Boolean(shared(`review.origin:${this.r.url?.toLowerCase()}`));
     return [
-      ...this.reviewActions(t).slice(1),
+      this.drafts.length > 0 && this.button(t, "rv-discard", this.confirm === "discard" ? "Discard all drafts?" : "Discard drafts…",
+        cx => { if (this.confirm === "discard") this.discard(cx); else { this.confirm = "discard"; cx.notify(); } },
+        { danger: this.confirm === "discard", disabled: Boolean(this.busy) }),
+      this.compact() && this.reviewersChip(t),
+      this.guideButton(t),
       ...(this.pr?.merged ? this.mergedActions(t) : this.authorActions(t)),
       Boolean(this.local) && this.button(t, "rv-local", "Go to worktree", (cx) => this.goToLocal(cx), { disabled: Boolean(this.busy), tooltip: this.local }),
       Boolean(this.local) && this.button(t, "rv-diffr", "diffr", () => openDiffr(this.local, this.r.on), { tooltip: "Review the worktree's changes in diffr beside its agent" }),
@@ -863,7 +842,7 @@ export class Review {
     const where = [author, branch && target ? `${branch} → ${target}` : branch ?? target].filter(Boolean).join(" · ");
     const extras = this.extraTools(t);
     const status = this.busy ? `${this.busy}…` : this.pr?.merged ? "Merged" : this.pr && !this.pr.open ? "Closed" : this.pr?.status;
-    const primary = this.mergeAction(t) ?? this.reviewActions(t)[0] ?? null;
+    const primary = this.pr?.open && !this.pr.mine ? this.submitMenu(t) : this.mergeAction(t);
     return h_flex().h(40).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
       .child(v_flex().flex_1().min_w(0).gap(1)
@@ -873,11 +852,9 @@ export class Review {
         .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${this.files.reduce((n, f) => n + f.add, 0)}`))
         .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${this.files.reduce((n, f) => n + f.del, 0)}`)))
       .when((room || !this.pr?.open) && Boolean(status), (e) => e.child(div().flex_none().max_w(180).truncate().text_size(11).text_color(t.dim).child(status)))
-      .when(Boolean(this.reviewing) && !this.pr?.mine, (e) => e.child(div().flex_none().px(8).py(2).rounded(10).bg(t.accent + "30").text_size(11).text_color(t.accent)
-        .child(`Reviewing · ${this.drafts.length} pending`)))
       .when(Boolean(primary), (e) => e.child(primary))
       .when(stale, (e) => e.child(this.button(t, "rv-update", "Update", (cx) => this.update(cx), { primary: true, tooltip: "New commits were pushed: fetch them" })))
-      .children([this.checksChip(t), this.reviewersChip(t), this.guideButton(t)].filter(Boolean))
+      .children([this.checksChip(t), room && this.reviewersChip(t)].filter(Boolean))
       .when(extras.length > 0, (e) => e.child(this.overflowMenu(t, extras)));
   }
 

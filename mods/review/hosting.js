@@ -205,10 +205,6 @@ export async function files(repo, n) {
   }));
 }
 
-export function approve(repo, n) {
-  return gh(repo, ["pr", "review", String(n), ...ghR(repo), "--approve"], true);
-}
-
 // A reply in a thread; general comments have no threads, so they get a new comment.
 export async function reply(repo, n, thread, body) {
   if (thread.general) return comment(repo, n, body);
