@@ -8,6 +8,12 @@ mods/my-spaces, mods/my-tabs, mods/my-side
   switching, pull request badges, and a guard that hides the Worktrees button
   when its mod is absent.
 
+mods/my-picker
+  Based on Herdr's shipped "picker" mod (0.1.21), Copyright the Herdr authors,
+  licensed under the Apache License, Version 2.0. Modified: spaces that need
+  you and spaces whose agents finished sort first, tabs inside a space follow
+  the same order, and the list opens on the first finished or blocked agent.
+
 mods/power-tabs and layouts/powertools.json, layouts/herdr-powertools.json
   Based on stefanoginella/herdr-powertools (Apache License 2.0), itself
   adapted from Herdr's sheet layout. The personal layout and tab strip add

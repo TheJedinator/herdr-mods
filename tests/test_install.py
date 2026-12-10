@@ -192,7 +192,7 @@ class InstallerTest(unittest.TestCase):
         self.run_install()
         keys = read_json(self.home / "keys.json")
         self.assertEqual(keys["global"]["custom"], "keep")
-        self.assertEqual(keys["global"]["cmd-p"], "mod.open:picker")
+        self.assertEqual(keys["global"]["cmd-p"], "mod.open:my-picker")
         self.assertEqual(keys["terminal"]["ctrl-v"], "terminal.paste_image")
         self.assertEqual(keys["my-section"], {"x": 1})
         self.assertEqual(keys["global"]["cmd-shift-n"], "mod.open:space-launcher")
