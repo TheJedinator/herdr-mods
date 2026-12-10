@@ -29,8 +29,9 @@ async function cloneOf(r) {
   const path = await pickFolder({ prompt: `Choose a local clone of ${r.repo}` });
   if (!path) return null;
   const found = await repoAt(path, null);
-  if (found?.repo.toLowerCase() !== r.repo.toLowerCase()) throw new Error(`${path} is not a clone of ${r.repo}`);
-  rememberClone(r.repo, found.main);
+  const host = r.host ?? "github.com";
+  if (found?.repo.toLowerCase() !== r.repo.toLowerCase() || found.host.toLowerCase() !== host.toLowerCase()) throw new Error(`${path} is not a clone of ${host}/${r.repo}`);
+  rememberClone(r.repo, found.main, host);
   return { main: found.main, on: null };
 }
 
@@ -58,15 +59,6 @@ export async function checkout(r) {
 
 // The space whose folder is `path`, if one is open.
 export const spaceAt = (path, on) => spaces().find((s) => s.folder === path && (s.machine ?? null) === (on ?? null)) ?? null;
-
-// The space a PR's tab belongs in: its worktree's, else its clone's (the main checkout's, else
-// any space in the repo), else null for the current one. `c` is cloneFor's result.
-export async function prSpace(r, c) {
-  if (!c) return null;
-  const fork = r.fork ?? Boolean(r.headRepo && r.headRepo.toLowerCase() !== r.repo.toLowerCase());
-  const tree = r.branch ? await worktreeOf(c.main, c.on, localBranch({ ...r, fork })).catch(() => null) : null;
-  return (tree && spaceAt(tree, c.on)) ?? spaceAt(c.main, c.on) ?? spaces().find((s) => s.id === c.space) ?? null;
-}
 
 // Shows the worktree's space, or opens one: the default agent first, a shell second, then the
 // project's setup command in the shell (projects.local.json, keyed by the main checkout).

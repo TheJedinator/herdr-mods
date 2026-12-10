@@ -9,22 +9,24 @@ const byFolder = new Map(); // `${on}:${folder}` -> Promise<repoAt result | null
 
 const picked = () => { try { return JSON.parse(localStorage.getItem(PICKED) ?? "{}"); } catch { return {}; } };
 
-export function rememberClone(repo, main, on = null) {
-  localStorage.setItem(PICKED, JSON.stringify({ ...picked(), [repo.toLowerCase()]: { main, on } }));
+const cloneKey = (repo, host) => `${host === "github.com" ? "" : host + "/"}${repo}`.toLowerCase();
+
+export function rememberClone(repo, main, host) {
+  localStorage.setItem(PICKED, JSON.stringify({ ...picked(), [cloneKey(repo, host)]: { main } }));
 }
 
-// -> { main, on, host, space? (the first Herdr space found in the repo) } | null
-export async function cloneFor(repo) {
+// The clone must match both the repository and its GitHub host.
+export async function cloneFor(repo, host = "github.com") {
   const want = repo.toLowerCase();
   for (const s of spaces()) {
     if (!s.folder) continue;
     const k = `${s.machine ?? ""}:${s.folder}`;
     if (!byFolder.has(k)) byFolder.set(k, repoAt(s.folder, s.machine ?? null).catch(() => null));
     const r = await byFolder.get(k);
-    if (r?.repo.toLowerCase() === want) return { main: r.main, on: r.on, host: r.host, space: s.id };
+    if (r?.repo.toLowerCase() === want && r.host.toLowerCase() === host.toLowerCase()) return r;
   }
-  const p = picked()[want];
-  return p ? { main: p.main, on: p.on ?? null, host: "github.com" } : null;
+  const p = picked()[cloneKey(repo, host)];
+  return p ? { main: p.main, on: p.on ?? null, host } : null;
 }
 
 // Fetches each open PR's head into its clone's hidden refs when it moved, so opening the
@@ -36,7 +38,7 @@ export async function prefetch(rows) {
   try {
     for (const r of rows) {
       if (!r.head || !r.target) continue;
-      const c = await cloneFor(r.repo);
+      const c = await cloneFor(r.repo, /^https:\/\/([^/]+)/i.exec(r.url)?.[1]);
       if (!c) continue;
       const have = await git(c.main, ["rev-parse", "--verify", "--quiet", pullRef(r.number, "head")], c.on);
       if (have.out === r.head) continue;
