@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, readTextFile, run } from "herdr";
 import { loadPRs, mergePR } from "./mine.js";
 import { findAgent, repairOrPick } from "./agents.js";
-import { msg, prMeta } from "./lib.js";
+import { matcher, msg, prFields, prMeta } from "./lib.js";
 import { prefetch } from "./clones.js";
 
 const POLL = 60000;
@@ -137,7 +137,7 @@ export class MinePRs {
     const out = [];
     if (this.loadError) out.push(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.loadError));
     if (this.note) out.push(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.note));
-    const match = pr => !filter || `${pr.number} ${pr.title} ${pr.repo} ${pr.branch}`.toLowerCase().includes(filter);
+    const match = matcher(filter, prFields);
     const groups = { 'Ready to merge': [], 'Needs attention': [], Waiting: [] }, merged = [];
     for (const pr of this.rows.filter(match)) {
       if (pr.merged) merged.push(pr);

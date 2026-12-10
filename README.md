@@ -21,7 +21,7 @@ Run the installer again to update. Use `HERDR_APP_HOME` and `HERDR_BIN_DIR` to t
 | Owner | Contents |
 |---|---|
 | Stock Herdr | Window, core, stock mods and layouts, generated typings. Baseline: Herdr Desktop 0.1.21 on macOS. |
-| This profile | `power-tabs`, `my-side`, `my-tabs`, `project`, `agent-settings`, `my-worktrees`, `review`, `diffr`; three layouts; four Warm Burnout themes; keys, settings, project defaults and launchers. `my-spaces` and `my-picker` remain available for older setups; the active layout uses neither. |
+| This profile | `power-tabs`, `my-side`, `my-tabs`, `space-launcher`, `agent-settings`, `my-worktrees`, `review`, `diffr`; three layouts; four Warm Burnout themes; keys, settings, project defaults and launchers. `my-spaces` and `my-picker` remain available for older setups; the active layout uses neither. |
 | [Power Tools fork](https://github.com/TheJedinator/herdr-powertools) | Nineteen mods. The non-editor runtime files match `ad55118165d36bd73de08553422ec0b6d24aae57`; `file-editor` comes from `834d9e4331ee45ab4d53ad7a82d91773ce448208`, with 15-point text in both previews. Using the editor revision for every mod would also change agent usage, settings and tab/sidebar behaviour. |
 | Local machine | Projects, org and team filters, agent credentials, Spotify account, checkout contents, private work mods and `factories.json`. Restore those separately. |
 

@@ -143,3 +143,29 @@ export function numstat(out) {
   }
   return files;
 }
+
+// ---- searching a list ----
+//
+// The same rules as the launcher's start-from search: every word must appear, in
+// any order, anywhere in the row's text; case does not matter. A "#42" is also
+// matched as "42", and text with "/" or "-" is split so "dev/fix" finds
+// "dev-fix-login". A quoted phrase matches as one.
+const exact = (word) => word.replace(/^#/, "");
+// "/" and "-" are the same in a query: "fort/knox" finds "fort-knox", and the reverse.
+const loose = (text) => text.replace(/[/-]/g, " ").replace(/\s+/g, " ").trim();
+const words = (text) => (String(text ?? "").match(/\S*"[^"]*"\S*|\S+/g) ?? [])
+  .map((tok) => tok.replace(/^"|"$/g, "").toLowerCase()).filter(Boolean);
+
+// -> (text) => boolean. `fields(row)` returns the text a row searches by.
+export function matcher(query, fields) {
+  const wanted = words(query).map((w) => ({ plain: w, bare: loose(exact(w)) }));
+  if (!wanted.length) return () => true;
+  return (row) => {
+    const text = String(fields(row) ?? "").toLowerCase();
+    const spread = loose(text);
+    return wanted.every(({ plain, bare }) => text.includes(plain) || spread.includes(bare));
+  };
+}
+
+// A listed PR: its number (with or without "#"), title, author, repo and branch.
+export const prFields = (r) => `${r.number} #${r.number} ${r.title} ${r.author ?? ""} ${r.repo} ${r.branch ?? ""}`;

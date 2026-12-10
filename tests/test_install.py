@@ -85,8 +85,11 @@ class InstallerTest(unittest.TestCase):
         for mod in mods:
             folder = "file-editor" if mod == "file-editor" else "sample"
             write(repo / "packages" / folder / "mods" / mod / "mod.json", '{"place":"none"}\n')
-            write(repo / "packages" / folder / "mods" / mod / "main.js",
-                  f"// {mod} base\nexport default class {{}}\n")
+            body = f"// {mod} base\nexport default class {{}}\n"
+            if mod == "spaces-sidebar":
+                body = ("// spaces-sidebar base\n"
+                        "    .child(this.button(t, \"space-new\", \"plus\", \"New space\", () => run(\"space.new\"))))\n")
+            write(repo / "packages" / folder / "mods" / mod / "main.js", body)
         write(repo / "packages" / "file-editor" / "mods" / "file-editor" / "vendor" / "mermaid.min.js",
               "// mermaid\n")
         write(repo / "packages" / "file-editor" / "mods" / "file-editor" / "vendor" / "mermaid.LICENSE",
@@ -192,7 +195,7 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(keys["global"]["cmd-p"], "mod.open:picker")
         self.assertEqual(keys["terminal"]["ctrl-v"], "terminal.paste_image")
         self.assertEqual(keys["my-section"], {"x": 1})
-        self.assertEqual(keys["global"]["cmd-shift-n"]["args"]["name"], "project")
+        self.assertEqual(keys["global"]["cmd-shift-n"], "mod.open:space-launcher")
 
         settings = read_json(self.home / "settings.json")
         self.assertEqual(settings["zoom"], 1.100000023841858)
@@ -365,6 +368,46 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.home / "mods/file-editor/main.js").is_file())
 
+    def test_a_retired_mod_is_reported_removed_and_leaves_a_backup(self):
+        retired = self.home / "mods" / "project"
+        write(retired / "main.js", "// old launcher\n")
+        write(retired / "mod.json", "{}\n")
+        result = self.run_install()
+        self.assertFalse(retired.exists())
+        backups = list((self.home / "backups").glob("herdr-mods-*/mods/project/main.js"))
+        self.assertEqual(len(backups), 1)
+        self.assertIn("removed mods/project", result.stdout)
+
+    def test_a_retired_mod_that_is_a_symlink_is_refused(self):
+        outside = self.tmp / "elsewhere"
+        write(outside / "main.js", "// keep\n")
+        (self.home / "mods").mkdir(exist_ok=True)
+        (self.home / "mods" / "project").symlink_to(outside, target_is_directory=True)
+        result = self.run_install(expect=1)
+        self.assertIn("refusing symlink traversal", result.stderr)
+        self.assertTrue((outside / "main.js").is_file())
+
+    def test_spaces_sidebar_plus_opens_the_menu(self):
+        self.run_install()
+        main_js = (self.home / "mods" / "spaces-sidebar" / "main.js").read_text(encoding="utf-8")
+        self.assertIn('openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })', main_js)
+        self.assertNotIn('"New space", () => run("space.new")', main_js)
+        # Everything else in that mod is upstream, unchanged.
+        self.assertTrue(main_js.startswith("// spaces-sidebar base\n"))
+
+    def test_an_upstream_rewrite_of_the_plus_button_stops_the_install(self):
+        # The tweak is anchored on the exact line: a rewrite is refused, not silently
+        # dropped, so a new upstream shape is a decision rather than a lost change.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("install_helper", REPO / "install_helper.py")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        with self.assertRaises(helper.Failure) as caught:
+            helper.spaces_sidebar_tweak("// rewritten upstream\n")
+        self.assertIn("expected exactly one New space button", str(caught.exception))
+        needle, replacement = helper.SPACES_PLUS
+        self.assertEqual(helper.spaces_sidebar_tweak(needle + "\n"), replacement + "\n")
+
     def test_requires_yes_when_non_interactive(self):
         result = subprocess.run(
             ["sh", str(self.installer), "--power-tools", str(self.store)],
@@ -390,7 +433,7 @@ class InstallerTest(unittest.TestCase):
 
         expected = {
             "agent-settings", "diffr", "my-picker", "my-side", "my-spaces",
-            "my-tabs", "my-worktrees", "power-tabs", "project", "review",
+            "my-tabs", "my-worktrees", "power-tabs", "review", "space-launcher",
         }
         found = {p.name for p in (REPO / "mods").iterdir()
                  if p.is_dir() and (p / "mod.json").is_file()}
