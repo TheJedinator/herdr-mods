@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Scrollbar, ScrollHandle, Popover } from "gpui-base";
 import { focused, spaces, panes, theme, run, shared, setShared, notify, setBadge, window, checking } from "herdr";
 import { repoAt, msg, prMeta, matcher, prFields } from "./lib.js";
 import * as host from "./hosting.js";
@@ -12,7 +12,9 @@ import { openCommand } from "./open.js";
 const ICONS = "mods/workspace-chrome";
 const CI = (t) => ({ success: t.ansi2, failed: t.ansi1, running: t.working, pending: t.dim });
 const SEEN = "review.seen"; // shared: keys of in-scope PRs already announced
+const SEL = "review.sel";
 const queueKey = (repo) => `review.queue:${repo?.repo ?? "org"}`; // localStorage: the scope's last queue
+const keyOf = (r) => `${r.repo}#${r.number}`;
 
 // The focused terminal's folder, on its space's machine.
 function here() {
@@ -27,19 +29,26 @@ function here() {
 // The right-side panel, in two segments. Mine: my PRs across repos (mine-list.js). Reviewing:
 // open PRs asking for my review (me by name, or a locally configured team), in the shown
 // space's repo or the configured org; `gh search prs` qualifiers in the filter box (or the
-// pickers) replace that queue with a search. A click opens the PR in its own tab. It also
-// watches for new requests and posts a notification.
+// advanced pickers) replace that queue with a search. A click opens the PR in its own tab.
+// It also watches for new requests and posts a notification. The selected row and the list's
+// position come back with the tab, and reset when the scope or the filter changes.
 export class Panel {
   constructor(view, cx) {
     this.view = view;
-    this.rows = []; this.at = 0; this.filter = ""; this.only = null; // null | "you"
+    this.rows = []; this.filter = ""; // the selected row is `sel`; `filter` is the input's words
     this.seg = localStorage.getItem("review.segment") === "reviewing" ? "reviewing" : "mine";
     this.mine = new MinePRs(this);
-    this.collapsed = new Set(); // repos whose rows are folded away
     this.quals = []; this.seq = 0; this.menu = null; // menu: the open picker's id
-    this.input = InputState.new({ placeholder: "Filter, or author:alice review:approved …" });
+    this.advanced = false; // the filter pickers, folded away until asked for
+    this.texts = { mine: "", reviewing: "" };
+    this.seen = new Set(); // segments whose stored selection the next render should reveal
+    this.scroll = ScrollHandle.new();
+    try { this.saved = JSON.parse(localStorage.getItem(SEL) ?? "{}"); } catch { this.saved = {}; }
+    this.sel = this.saved[this.seg] ?? null;
+    if (this.sel) this.seen.add(this.seg);
+    this.input = InputState.new({ placeholder: "Filter" });
     this.input.on("change", (_e, cx) => this.typed(this.input.value(), cx));
-    this.input.on("submit", (_e, cx) => this.seg === "reviewing" && this.open(this.shown()[this.at], cx));
+    this.input.on("submit", (_e, cx) => this.open(this.current(), cx));
     this.dry = checking(); // `herdr-app check`: draw, but run no gh or git
     if (this.dry) return;
     cx.timer.every(60000, (cx) => { if (window()?.visible !== false) this.load(cx); });
@@ -55,12 +64,14 @@ export class Panel {
     const w = here(), key = w ? `${w.on ?? ""}:${w.cwd}` : "none";
     if (key === this.where) return;
     this.where = key;
-    cx.spawn(async (cx) => {
+    // After this frame: a spawn runs up to its first await at once, and notify during render is refused.
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
       try {
         const repo = w ? await repoAt(w.cwd, w.on) : null;
         if (this.where !== key) return;
         const same = repo?.repo === this.repo?.repo;
         this.repo = repo;
+        if (!same) this.reset(); // another scope: no row of the old one is the selection
         if (!same && !this.quals.length) {
           // Draw this scope's last queue at once; the load below replaces it.
           try { this.rows = JSON.parse(localStorage.getItem(queueKey(repo)) ?? "[]"); this.loaded = this.rows.length > 0; } catch {}
@@ -68,18 +79,34 @@ export class Panel {
         }
         if (!same || !this.loaded) this.load(cx);
       } catch (e) { this.error = msg(e); cx.notify(); }
-    });
+    }));
   }
 
-  // The filter box changed: words filter the list now; changed qualifiers search again
-  // after a pause in typing.
+  // Forgets the selection: a filter or a scope change makes the old row's place meaningless.
+  reset() {
+    this.sel = null; this.seen.delete(this.seg);
+    delete this.saved[this.seg];
+    this.keep();
+  }
+
+  keep() {
+    try { localStorage.setItem(SEL, JSON.stringify(this.saved)); } catch {}
+  }
+
+  // The filter box changed. Mine searches its own list; Reviewing hands qualified text to
+  // GitHub after a pause in typing.
   typed(text, cx) {
-    const { quals, words } = parse(text);
-    this.filter = words; this.at = 0;
-    if (quals.join(" ") !== this.quals.join(" ")) {
-      this.quals = quals;
-      this.debounce?.cancel();
-      this.debounce = cx.timer.after(600, (cx) => this.load(cx));
+    this.texts[this.seg] = text;
+    this.reset();
+    if (this.seg === "mine") { this.filter = text; this.quals = []; }
+    else {
+      const { quals, words } = parse(text);
+      this.filter = words;
+      if (quals.join(" ") !== this.quals.join(" ")) {
+        this.quals = quals;
+        this.debounce?.cancel();
+        this.debounce = cx.timer.after(600, (cx) => this.load(cx));
+      }
     }
     cx.notify();
   }
@@ -88,6 +115,23 @@ export class Panel {
   setText(text, cx) {
     this.input.set_value(text);
     this.typed(text, cx);
+  }
+
+  // Shows the other segment, with the text it was left with. Tab return keeps its selection.
+  switchSeg(key, cx) {
+    if (key === this.seg) return;
+    this.seg = key;
+    localStorage.setItem("review.segment", key);
+    this.filter = ""; this.quals = [];
+    if (key === "reviewing") {
+      const { quals, words } = parse(this.texts.reviewing);
+      this.quals = quals; this.filter = words;
+    }
+    this.input.set_value(this.texts[key]);
+    this.sel = this.saved[key] ?? null;
+    if (this.sel) this.seen.add(key);
+    if (key === "reviewing" && this.quals.length) this.load(cx);
+    cx.notify();
   }
 
   load(cx) {
@@ -133,32 +177,39 @@ export class Panel {
     });
   }
 
-  // Rows the filter and the You toggle keep, before folding.
+  // The rows the filter keeps, before grouping.
   matching() {
-    const only = this.only && !this.quals.length; // search rows have no `why`
+    if (this.quals.length) return this.rows;
     const hit = matcher(this.filter, prFields);
-    return this.rows.filter((r) => (!only || r.why === "you") && hit(r));
+    return this.rows.filter((r) => hit(r));
   }
 
-  // The rows to draw: a folded repo hides its rows but keeps its heading.
-  shown() {
-    return this.matching().filter((r) => !this.collapsed.has(r.repo));
+  // The rows this segment draws, in the order they are drawn: the keyboard walks them.
+  list() {
+    if (this.seg === "mine") return this.mine.list(this.texts.mine);
+    return this.groups().flatMap(([, rows]) => rows);
   }
 
-  toggleRepo(repo) {
-    if (!this.collapsed.delete(repo)) this.collapsed.add(repo);
-    this.at = 0;
+
+  // Reviewing's rows in two kinds of group: asked of me by name, then asked of a team. A
+  // search's rows name no requester, so they come last, under their own heading.
+  groups() {
+    const direct = [], teams = new Map();
+    for (const r of this.matching()) {
+      if (r.why === "you") { direct.push(r); continue; }
+      const why = r.why || "search results";
+      if (teams.has(why)) teams.get(why).push(r); else teams.set(why, [r]);
+    }
+    return [["For you", direct], ...[...teams].map(([why, rows]) => [why, rows])].filter(([, rows]) => rows.length);
   }
 
-  // A repo's heading, with its PR count; a click folds the rows below it.
-  repoHead(t, repo, n) {
-    const open = !this.collapsed.has(repo);
-    return h_flex().id(`rq-repo-${repo}`).h(24).flex_none().px(8).gap(4).items_center().cursor_pointer().rounded(5)
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { this.toggleRepo(repo); cx.notify(); })
-      .child(div().w(10).flex_none().text_size(9).text_color(t.dim).child(open ? "▾" : "▸"))
-      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(repo.toUpperCase()))
-      .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
+  // The selection moved: remember it, place the keyboard, and reveal the row next frame.
+  pick(r) {
+    if (!r) return;
+    this.sel = keyOf(r);
+    this.saved[this.seg] = this.sel;
+    this.keep();
+    this.seen.add(this.seg);
   }
 
   open(r, _cx, view) {
@@ -181,21 +232,38 @@ export class Panel {
     if (text !== this.badgeText) { this.badgeText = text; setBadge(text); }
   }
 
-  row(t, r, i) {
-    const sel = i === this.at;
-    return h_flex().id(`rq-${r.repo}-${r.number}`).h(46).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
+  // The selected row, for Enter and the keyboard's reveal.
+  current() {
+    const rows = this.list();
+    return rows.find((r) => keyOf(r) === this.sel) ?? rows[0] ?? null;
+  }
+
+  // A group's heading: the kind of request, then how many.
+  groupHead(t, label, n) {
+    return h_flex().h(24).flex_none().px(8).gap(4).items_center().mt(2)
+      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(label.toUpperCase()))
+      .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
+  }
+
+  // Reviewing's row: the PR, quiet labels, and the one thing that needs me — unresolved
+  // threads open the conversation on them.
+  row(t, r, sel) {
+    const unread = r.unresolved > 0;
+    return h_flex().id(`rq-${r.repo}-${r.number}`).h(42).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
       .when(sel, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { this.at = i; this.open(r, cx); })
-      .child(v_flex().flex_1().min_w(0)
+      .on_click((_e, cx) => { this.pick(r); this.open(r, cx); })
+      .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().gap(6).min_w(0)
           .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`#${r.number}`))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.title)))
         .child(div().truncate().text_size(11).text_color(t.dim)
-          .child(`${r.author}${r.draft ? " · draft" : ""}${r.fork ? " · fork" : ""} · ${prMeta(r)}`)))
-      .when(Boolean(r.ci), (e) => e.child(div().flex_none().size(8).rounded(4).bg(CI(t)[r.ci] ?? t.dim).tooltip(`Checks ${r.ci}`)))
-      .when(r.unresolved > 0, (e) => e.child(div().flex_none().text_size(10.5).text_color(t.blocked).child(`◆${r.unresolved}`)))
-      .when(Boolean(r.why), (e) => e.child(div().flex_none().px(5).rounded(4).text_size(10).when(r.why === "you", (e) => e.bg(t.accent + "30").text_color(t.accent))
-        .when(r.why !== "you", (e) => e.text_color(t.dim)).child(r.why === "you" ? "you" : "team")));
+          .child(`${r.author}${r.draft ? " · draft" : ""}${r.fork ? " · fork" : ""} · ${r.repo}`)))
+      .when(unread, (e) => e.child(h_flex().id(`rq-unresolved-${r.repo}-${r.number}`).flex_none().gap(2).items_center().px(5).py(1).rounded(4)
+        .text_size(10.5).text_color(t.blocked).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.pick(r); this.open(r, cx, "unresolved"); })
+        .child(`◆${r.unresolved}`).child(div().text_size(10).child("unresolved"))))
+      .when(!unread && Boolean(r.ci), (e) => e.child(div().flex_none().size(8).rounded(4).bg(CI(t)[r.ci] ?? t.dim).tooltip(`Checks ${r.ci}`)))
+      .when(!unread && !r.ci, (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(prMeta(r).split(" · ").pop() ?? "")));
   }
 
   // A chip that opens a list of choices; `active` colours it as set.
@@ -225,51 +293,68 @@ export class Panel {
       chips.push(this.picker(t, p.id, now ? `${p.label}: ${now.toLowerCase()}` : p.label, Boolean(now),
         p.options.map(([label, tok]) => [label, tok ? now === label : !now, (cx) => set(rewrite(text, p.owns, tok ? [tok] : []), cx)])));
     }
-    if (this.quals.length) chips.push(div().id("rq-clear").px(7).py(1).text_size(10.5).text_color(t.dim).cursor_pointer()
-      .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.setText(this.filter, cx)).child("Clear"));
     return h_flex().flex_none().flex_wrap().px(10).pt(6).gap(4).items_center().children(chips);
   }
+
+  // "Filters 2 ▸": the pickers, folded away until asked for.
+  advancedRow(t, teams) {
+    const n = this.quals.length;
+    return h_flex().flex_none().px(10).pt(6).gap(6).items_center()
+      .child(h_flex().id("rq-advanced").flex_none().px(7).py(1).gap(3).rounded(10).text_size(10.5).cursor_pointer().border_1()
+        .border_color(n ? t.accent : t.border).text_color(n ? t.accent : t.muted).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.advanced = !this.advanced; cx.notify(); })
+        .child(`Filters${n ? ` ${n}` : ""}`)
+        .child(div().text_size(9).child(this.advanced ? "▾" : "▸")))
+      .child(h_flex().flex_1().min_w(0).gap(8).justify_end()
+        .when(n > 0, (e) => e.child(div().id("rq-clear").text_size(10.5).text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.setText(this.filter, cx)).child("Clear")))
+        .when(teams.length > 0, (e) => e.child(div().truncate().text_size(10.5).text_color(t.dim)
+          .child(`you + ${teams.map((x) => x.split("/").pop()).join(", ")}`))));
+  }
+
 
   segment(t, key, label) {
     const on = this.seg === key;
     return div().id(`rq-seg-${key}`).flex_1().h(24).flex().items_center().justify_center().rounded(5).text_size(11.5).cursor_pointer()
       .when(on, (e) => e.bg(t.selected).text_color(t.foreground)).when(!on, (e) => e.text_color(t.muted).hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => { this.seg = key; this.at = 0; localStorage.setItem("review.segment", key); cx.notify(); })
+      .on_click((_e, cx) => this.switchSeg(key, cx))
       .child(label);
   }
 
   render(cx) {
     this.follow(cx);
-    const t = theme(), mine = this.seg === "mine", list = mine ? [] : this.shown(), matched = this.matching();
-    if (this.at >= list.length) this.at = Math.max(0, list.length - 1);
-    const org = !this.repo;
+    const t = theme(), mine = this.seg === "mine";
+    const rows = this.list();
     const { org: orgName, teams = [] } = this.scope ?? {};
-    const body = mine ? this.mine.body(t, this.filter) : [];
-    if (mine) { /* the Mine segment draws its own states */ }
-    else if (this.error && !this.rows.length) body.push(div().p(8).text_size(12).text_color(t.ansi1).child(this.error));
-    else if (!this.loaded) body.push(div().p(8).text_size(12).text_color(t.dim).child("Loading…"));
-    else if (org && !orgName) body.push(div().p(8).text_size(12).text_color(t.dim).child("Open a GitHub checkout or configure a review organization."));
-    else if (!matched.length) body.push(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches." : "Nothing waiting on you here."));
-    const counts = new Map();
-    for (const r of matched) counts.set(r.repo, (counts.get(r.repo) ?? 0) + 1);
-    const grouped = counts.size > 1; // one repo needs no heading: the header names it
-    let repo = null, i = 0;
-    for (const r of mine ? [] : matched) {
-      if (r.repo !== repo) { repo = r.repo; if (grouped) body.push(this.repoHead(t, repo, counts.get(repo))); }
-      if (grouped && this.collapsed.has(repo)) continue;
-      body.push(this.row(t, r, i++));
+    const org = !this.repo;
+    const body = [], slots = [];
+    const add = (el, key = null) => { slots.push(key); body.push(el); };
+    if (mine) this.mine.body(t, this.texts.mine, this.sel, body, slots);
+    else if (this.error && !this.rows.length) add(div().p(8).text_size(12).text_color(t.ansi1).child(this.error));
+    else if (!this.loaded) add(div().p(8).text_size(12).text_color(t.dim).child("Loading…"));
+    else if (org && !orgName) add(div().p(8).text_size(12).text_color(t.dim).child("Open a GitHub checkout or configure a review organization."));
+    else if (!rows.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches." : "Nothing waiting on you here."));
+    else for (const [label, group] of this.groups()) {
+      add(this.groupHead(t, label, group.length));
+      for (const r of group) add(this.row(t, r, keyOf(r) === this.sel), keyOf(r));
     }
-    const you = this.rows.filter((r) => r.why === "you").length;
-    const loading = mine ? this.mine.loading : this.loading;
-    const openMine = this.mine.rows.filter((r) => !r.merged).length;
+    // The stored or moved selection: put the row back on screen once, and keep the keyboard on it.
+    const place = slots.indexOf(this.sel);
+    if (this.seen.has(this.seg) && place >= 0) {
+      this.scroll.scroll_to_item(place);
+      this.seen.delete(this.seg);
+    }
     return v_flex().id("review-panel").size_full().min_h(0).bg(t.background).text_size(13).text_color(t.foreground)
       .track_focus(this.view.handle)
       .on_key_down((e, cx) => {
-        const n = list.length;
-        if (e.key === "down" && n) this.at = (this.at + 1) % n;
-        else if (e.key === "up" && n) this.at = (this.at + n - 1) % n;
-        else if (e.key === "enter") return this.open(list[this.at], cx);
-        else if (e.key === "escape" && this.filter) { this.input.set_value(""); this.filter = ""; }
+        const n = rows.length;
+        if (n && (e.key === "down" || e.key === "up")) {
+          // The first arrow lands on a row: there is no selection to move from.
+          const i = rows.findIndex((r) => keyOf(r) === this.sel);
+          this.pick(i < 0 ? rows[0] : rows[e.key === "down" ? (i + 1) % n : (i + n - 1) % n]);
+        } else if (e.key === "enter") return this.open(this.current(), cx);
+        else if (e.key === "escape" && this.advanced) this.advanced = false;
+        else if (e.key === "escape" && this.texts[this.seg]) { this.input.set_value(""); this.typed("", cx); }
         else return;
         cx.stop_propagation(); cx.notify();
       })
@@ -277,23 +362,18 @@ export class Panel {
         .child(div().font_semibold().child("Pull requests"))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted)
           .child(mine ? "across repos" : org ? (orgName ? `all of ${orgName}` : "") : this.repo.repo))
-        .when(loading, (e) => e.child(svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.dim).spin(900)))
+        .when(mine ? this.mine.loading : this.loading, (e) => e.child(svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.dim).spin(900)))
         .child(div().id("rq-refresh").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.load(cx); this.mine.refresh(cx); }).child("Refresh")))
       .child(h_flex().flex_none().mx(8).mt(8).p(2).gap(2).rounded(6).bg(t.chrome)
-        .child(this.segment(t, "mine", `Mine ${openMine || ""}`.trim()))
-        .child(this.segment(t, "reviewing", `Reviewing ${you || ""}`.trim())))
+        .child(this.segment(t, "mine", `Mine ${this.mine.rows.filter((r) => !r.merged).length || ""}`.trim()))
+        .child(this.segment(t, "reviewing", `Review requests ${this.rows.length || ""}`.trim())))
       .child(div().flex_none().mx(8).mt(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.input)
         .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground)))
-      .when(!mine, (e) => e.child(this.pickers(t)))
-      .when(!mine && !this.quals.length, (e) => e.child(h_flex().flex_none().px(10).pt(6).gap(4).items_center()
-        .children([[null, `All ${this.rows.length}`], ["you", `You ${you}`]].map(([k, label]) => div().id(`rq-only-${k ?? "all"}`).px(7).py(1).rounded(10)
-          .text_size(10.5).cursor_pointer().border_1().border_color(this.only === k ? t.accent : t.border)
-          .text_color(this.only === k ? t.accent : t.muted).on_click((_e, cx) => { this.only = k; this.at = 0; cx.notify(); }).child(label)))
-        .child(div().flex_1())
-        .when(teams.length > 0, (e) => e.child(div().text_size(10.5).text_color(t.dim).child(`you + ${teams.map((x) => x.split("/").pop()).join(", ")}`)))))
+      .when(!mine, (e) => e.child(this.advancedRow(t, teams)))
+      .when(!mine && this.advanced, (e) => e.child(this.pickers(t)))
       .child(div().flex_1().min_h(0).relative().mt(4)
-        .child(v_flex().id("rq-list").absolute().inset_0().overflow_y_scroll().px(4).pb(8).gap(1).children(body))
+        .child(v_flex().id("rq-list").absolute().inset_0().overflow_y_scroll().px(4).pb(8).gap(1).track_scroll(this.scroll).children(body))
         .child(Scrollbar.vertical("rq-list").absolute().inset_0()))
       .when(!mine && Boolean(this.error) && this.rows.length > 0, (e) => e.child(div().flex_none().px(12).py(4).text_size(11).text_color(t.ansi1).truncate().child(this.error)));
   }
