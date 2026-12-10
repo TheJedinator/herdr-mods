@@ -33,6 +33,10 @@ Not part of the active layout: the separately installed package-manager dialog (
 
 Open a Git checkout in a Herdr space. Open a Markdown file from Files. Press **⌘⇧V** or choose **Preview to the Side** to render a fenced `mermaid` block. **⌘⇧F** opens project search; **⌘⇧R** shows review; **⌘⇧G** opens the diff beside the terminal. Use **Worktrees** on the tab bar for the current checkout. A diagram is a picture in preview; select or copy its text from the source editor.
 
+**Review a pull request.** Choose a PR from **Mine** or **Review requests**. A new review opens in your current space; selecting the same PR resumes its tab. Use **Overview** for the description, **Files** for code and **Threads** for feedback. Threads with the latest replies appear first. Expand a finding to read its replies, jump to the diff or resolve it. Choose **Unresolved** to see only open threads. **Back to queue** and worktree actions are under **⋯**.
+
+In **Files**, select a line or Shift-click a range. **Add to review** saves a draft; **Post now** publishes it immediately. Mark files reviewed as you go. **Finish review** lets you check the drafts and choose whether to comment, approve or request changes before submitting.
+
 ## Machine-local configuration
 
 - `projects.json` provides `root` and `default_agent`; the shipped default agent is `omp`. Choose an installed program in Agent settings. `projects.local.json` optionally adds a `branch_prefix` and per-checkout `projects` entries such as `{"path":"~/projects/example","setup":"./bin/setup-worktree"}`. Without it there is no per-project setup command.

@@ -26,9 +26,9 @@ const natives = {
     v_flex: element, h_flex: element, TextView: { new: chain, markdown: chain }, Textarea: { new: chain },
     TextareaState: { new: () => ({ on() {}, value: () => '', set_value() {}, focus() {} }) },
     Scrollbar: { vertical: chain, horizontal: chain }, ScrollHandle: { new: chain },
-    v_virtual_list: chain, VirtualListScrollHandle: { new: chain },
+    v_virtual_list: (_id, count, _sizes, _key, render) => element().children(render({start: 0, end: count})), VirtualListScrollHandle: { new: chain },
     Popover: { new: () => { const p = element(); p.trigger = (node) => { p.child(node); return p; }; return p; } },
-    Popup: { new: chain },
+    Popup: { new: (_id, trigger) => element().child(trigger) },
   },
   herdr: Object.fromEntries(['agents', 'appHome', 'checking', 'exec', 'focused', 'hc', 'home', 'knownAgents', 'layout', 'nextCommand', 'notify', 'panes', 'pickFolder', 'props', 'readTextFile', 'run', 'setBadge', 'setShared', 'settings', 'shared', 'spaces', 'terminals', 'theme', 'window']
     .map((name) => [name, (...args) => services[name]?.(...args)])),
@@ -44,7 +44,7 @@ globalThis.reviewHeaderBackToQueue = (r) => { globalThis.reviewHeaderBackToQueue
 const { Review } = await import('../mods/review/diff.js');
 hooks.deregister();
 
-const cx = { spawn() {}, notify() {}, timer: { every() {}, after() {} } };
+const cx = { new: Cls => new Cls(), spawn() {}, notify() {}, timer: { every() {}, after() {} } };
 const base = { host: 'github.com', repo: 'o/r', number: 4, url: 'https://github.com/o/r/pull/4', clone: '/tmp/r', on: null, title: 'Fix', branch: 'topic', target: 'main' };
 const review = (extra = {}) => { services.props = () => ({ review: { ...base, ...extra } }); return new Review({}, cx); };
 
@@ -73,6 +73,13 @@ test('a request lands on Overview, Files or Threads; legacy conversation is Thre
   }
 });
 
+test('existing github.com drafts keep their key; enterprise PRs with the same number stay separate', () => {
+  const original = review(), enterprise = review({host: 'other.ghe.com'});
+  assert.equal(original.draftKey, 'review.drafts.o/r#4');
+  assert.notEqual(original.draftKey, enterprise.draftKey);
+  assert.notEqual(original.detailKey, enterprise.detailKey);
+});
+
 test('the header is two rows: identity then tabs, with the tools behind ⋯', () => {
   const r = arrived(review(), { reviewers: [{ login: 'bo', state: 'REQUESTED' }] });
   const root = r.render(cx);
@@ -81,14 +88,14 @@ test('the header is two rows: identity then tabs, with the tools behind ⋯', ()
   assert.ok(shown.has('rv-view-overview') && shown.has('rv-view-files') && shown.has('rv-view-threads'));
   assert.ok(!shown.has('rv-unresolved'), 'no second unresolved control beside the tabs');
   assert.ok(shown.has('rv-more-trigger'), 'occasional tools live in ⋯ at every width');
-  assert.ok(shown.has('rv-start-review'), 'the state action is in row one');
+  assert.ok(shown.has('rv-submit-trigger'), 'the review preflight is in row one');
   for (const id of ['rv-web', 'rv-claude', 'rv-checkout']) assert.ok(!shown.has(id), `${id} is not a header row control`);
 });
 
-test('a reviewer sees Start review as the state action; author tools stay in ⋯', () => {
+test('a reviewer goes directly to preflight; secondary tools stay in ⋯', () => {
   const r = arrived(review(), {});
   const shown = ids(r.render(cx));
-  assert.ok(shown.has('rv-start-review'));
+  assert.ok(shown.has('rv-submit-trigger'));
   const tools = ids(r.extraTools(r.pal ? new Proxy({}, { get: () => '#123456' }) : {}));
   assert.ok(tools.has('rv-checkout') && tools.has('rv-web') && tools.has('rv-claude'));
 });
@@ -103,12 +110,11 @@ test('an author with open feedback sees the conversation before a merge offer', 
 test('a merged PR has no review or merge action; its cleanup lives in ⋯', () => {
   const r = arrived(review(), { mine: true, merged: true, open: false });
   const shown = ids(r.render(cx));
-  for (const id of ['rv-start-review', 'rv-approve', 'rv-merge', 'rv-merge-go']) assert.ok(!shown.has(id), `${id} is gone`);
+  for (const id of ['rv-submit-trigger', 'rv-merge', 'rv-merge-go']) assert.ok(!shown.has(id), `${id} is gone`);
   const r2 = arrived(review(), { mine: true, merged: true, open: false });
   r2.local = '/w';
   const tools = ids(r2.extraTools({}));
   assert.ok(tools.has('rv-cleanup'));
-  assert.equal(r.reviewActions({}).length, 0);
 });
 
 test('narrow drops the identity details and gives the guide the body instead of a column', () => {
@@ -133,4 +139,36 @@ test('Back to queue shows when a source tab is recorded, and calls the helper', 
   assert.deepEqual(globalThis.reviewHeaderBackToQueue.called, r.r);
   services.shared = () => undefined;
   assert.ok(!ids(arrived(review(), {}).extraTools({})).has('rv-queue'), 'no source tab, no way back');
+});
+
+test('a narrow pane devotes its width to the diff until a file is requested', () => {
+  const r = arrived(review(), {}); r.paneWidth = 640;
+  assert.ok(ids(r.render(cx)).has('rv-pick-file'));
+  assert.ok(!ids(r.render(cx)).has('rv-files'));
+  r.showFileList = true;
+  assert.ok(ids(r.render(cx)).has('rv-files'));
+  assert.ok(ids(r.render(cx)).has('rv-close-files'));
+  r.open = 'app.js'; r.pick('app.js', cx);
+  assert.ok(ids(r.render(cx)).has('rv-pick-file'));
+});
+
+test('Files expands current unresolved threads at their actual diff row without selecting it', () => {
+  const r = arrived(review(), {}), t = services.theme();
+  r.open = 'app.js'; r.head = r.refs.head;
+  r.rows = [{kind:'-',old:7}, {kind:'+',new:7}, {kind:' ',old:8,new:9}];
+  const thread = (id, side, line, extra) => ({id, side, line, path:r.open, notes:[{author:'Sam',body:id}], ...extra});
+  r.threads = [thread('removed','old',7), thread('added','new',7), thread('second','new',7),
+    thread('context','old',8), thread('resolved','new',7,{resolved:true}), thread('obsolete','new',7,{outdated:true}),
+    thread('other','new',7,{path:'other.js'}), thread('missing','new',999)];
+  const drawn = () => r.diffList(t, r.marks()).parts.map(row => [...ids(row)].filter(id => id.startsWith('rv-open-')));
+  const expected = [['rv-open-removed'], ['rv-open-added','rv-open-second'], ['rv-open-context']];
+  assert.deepEqual(drawn(), expected);
+  assert.equal(r.sel, null);
+  r.sel = {from:2,to:2};
+  assert.deepEqual(drawn(), [expected[0], expected[1], [], []]);
+  assert.deepEqual(r.selectedThreads().map(th => th.id), ['context']);
+  r.sel = null; r.commit = 'one-commit'; assert.deepEqual(drawn(), [[],[],[]]);
+  r.commit = null; r.head = 'older'; assert.deepEqual(drawn(), [[],[],[]]);
+  r.head = r.refs.head; r.threads = r.threads.map(th => ({...th,resolved:true}));
+  assert.deepEqual(drawn(), [[],[],[]]);
 });
