@@ -548,6 +548,7 @@
           ],
           "background": "chrome"
         },
+        { "id": "review-keys", "type": "block", "size": { "px": 0 }, "content": { "mod": "review", "props": { "keys": true } } },
         {
           "id": "search-keys",
           "type": "block",

@@ -468,6 +468,7 @@
             }
           ]
         },
+        { "id": "review-keys", "type": "block", "size": { "px": 0 }, "content": { "mod": "review", "props": { "keys": true } } },
         {
           "id": "work-bottom",
           "type": "row",
