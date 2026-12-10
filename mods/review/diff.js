@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, Scrollbar, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Popover, Popup } from "gpui-base";
-import { exec, agents, focused, theme, settings, props, hc, shared, setShared, run } from "herdr";
+import { exec, agents, focused, theme, settings, props, hc, shared, setShared, run, layout } from "herdr";
 import { READ, git, diffRows, numstat, msg, ago, fetchPull, hasCommit, pullRef } from "./lib.js";
 import * as host from "./hosting.js";
 import { prState, mergePR, updateBranch, setDraft, deleteBranch } from "./mine.js";
@@ -12,8 +12,12 @@ import { PALETTE } from "./config.js";
 import { fileTree, reviewCommits } from "./navigation.js";
 import { scratchTree, guidePaths, startGuide, readGuide } from "./guide.js";
 import { viewName, overview as overviewView, conversation as threadsView, openThreads as enterThreads, applyThreads as threadsLoaded } from "./threads.js";
+import { backToQueue } from "./open.js";
 
 const ROW = 20;
+// Below this width the identity row drops its secondary details and the guide takes the body
+// instead of a column squeezing the diff and the file list.
+const WIDE = 960;
 // A diff line's keys for matching comments: removed lines live on the old side, the rest on the new.
 const keysOf = (x) => (x.kind === "-" ? [`old:${x.old}`] : x.kind === "+" ? [`new:${x.new}`] : [`new:${x.new}`, `old:${x.old}`]);
 const anchorKey = (a) => (a.kind === "-" ? `old:${a.old}` : `new:${a.new}`);
@@ -326,6 +330,8 @@ export class Review {
         if (this.scopeLoading) return;
         const sequence = this.scopeSequence;
         this.view_ = "files";
+        // Narrow, the guide owns the body: a stop's jump goes back to the code.
+        if (this.compact()) this.showGuide = false;
         this.expandPath(s.path);
         if (this.open !== s.path) { this.open = s.path; this.rows = []; this.sel = null; await this.load(s.path); }
         if (this.commit || sequence !== this.scopeSequence) return;
@@ -671,46 +677,39 @@ export class Review {
       .content(panel);
   }
 
-  // My own PR: its merge state and what I can do about it, from here.
-  authorBar(t) {
+  // My own PR, while it is open: the actions its state calls for. The merge itself is the
+  // navigation row's primary action; these are the secondary ones.
+  authorActions(t) {
     const p = this.pr;
-    if (p?.mine && p.merged) return this.mergedBar(t);
-    if (!p?.mine || !p.open) return null;
-    const colors = { red: t.ansi1, blue: t.ansi4, green: t.ansi2, purple: t.ansi5, muted: t.muted };
+    if (!p?.mine || !p.open) return [];
     const busy = Boolean(this.busy) || !this.refs;
-    const arm = this.confirm === "merge";
-    return h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).bg(t.chrome)
-      .child(div().flex_none().px(6).py(1).rounded(4).border_1().border_color(colors[p.tone]).text_size(11).text_color(colors[p.tone]).child(p.status))
-      .when(p.ready && !arm, (e) => e.child(this.button(t, "rv-merge", "Merge…", (cx) => { this.confirm = "merge"; cx.notify(); }, { primary: true, disabled: busy })))
-      .when(arm, (e) => e
-        .child(div().flex_none().text_size(11.5).child(`Merge into ${this.refs?.baseRef ?? this.r.target} at ${p.head.slice(0, 8)}?`))
-        .child(this.button(t, "rv-merge-go", this.busy === "Merge" ? "Merging…" : "Confirm merge", (cx) => this.merge(cx), { primary: true, disabled: busy }))
-        .child(this.button(t, "rv-merge-x", "Cancel", (cx) => { this.confirm = null; cx.notify(); })))
-      .when(p.behind, (e) => e.child(this.button(t, "rv-update-branch", "Update branch",
+    return [
+      p.behind && this.button(t, "rv-update-branch", "Update branch",
         (cx) => this.act("Update branch", () => updateBranch(this.repo, p.id, p.head), cx, (cx) => this.loadRequest(cx)),
-        { disabled: busy, tooltip: `Merge ${this.r.target} into this branch on GitHub` })))
-      .child(this.button(t, "rv-draft", p.draft ? "Ready for review" : "Convert to draft",
+        { disabled: busy, tooltip: `Merge ${this.refs?.baseRef ?? this.r.target} into this branch on GitHub` }),
+      this.button(t, "rv-draft", p.draft ? "Ready for review" : "Convert to draft",
         (cx) => this.act(p.draft ? "Ready for review" : "Convert to draft", () => setDraft(this.repo, p.id, !p.draft), cx, (cx) => this.loadRequest(cx)),
-        { disabled: busy }))
-      .when(p.failed, (e) => e.child(this.button(t, "rv-fix-ci", "Fix CI", (cx) => this.repairWith("ci", cx),
-        { disabled: busy, tooltip: "Send the failing checks to an agent in this PR's worktree" })))
-      .when(p.changesRequested || this.threads.some((th) => !th.resolved), (e) => e.child(this.button(t, "rv-fix-comments", "Address comments",
-        (cx) => this.repairWith("comments", cx), { disabled: busy, tooltip: "Send the review feedback to an agent in this PR's worktree" })))
-      .child(div().flex_1());
+        { disabled: busy }),
+      p.failed && this.button(t, "rv-fix-ci", "Fix CI", (cx) => this.repairWith("ci", cx),
+        { disabled: busy, tooltip: "Send the failing checks to an agent in this PR's worktree" }),
+      (p.changesRequested || this.threads.some((th) => !th.resolved)) && this.button(t, "rv-fix-comments", "Address comments",
+        (cx) => this.repairWith("comments", cx), { disabled: busy, tooltip: "Send the review feedback to an agent in this PR's worktree" }),
+    ].filter(Boolean);
   }
 
-  // After the merge: the branch and the worktree can go.
-  mergedBar(t) {
+  // After the merge: the branch and the worktree can go. There is no review action left.
+  mergedActions(t) {
     const p = this.pr, busy = Boolean(this.busy);
-    return h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).bg(t.chrome)
-      .child(div().flex_none().px(6).py(1).rounded(4).border_1().border_color(t.ansi5).text_size(11).text_color(t.ansi5).child("Merged"))
-      .when(Boolean(p.branchRef) && !p.fork, (e) => e.child(this.button(t, "rv-delete-branch", `Delete ${p.branch}`,
+    if (!p?.mine || !p.merged) return [];
+    return [
+      Boolean(p.branchRef) && !p.fork && this.button(t, "rv-delete-branch", `Delete ${p.branch}`,
         (cx) => this.act("Delete branch", () => deleteBranch(this.repo, p.branchRef), cx, (cx) => this.loadRequest(cx)),
-        { danger: true, disabled: busy, tooltip: "Delete the merged branch on GitHub" })))
-      .when(Boolean(this.local), (e) => e.child(this.button(t, "rv-cleanup", "Clean up worktree", () => this.cleanUp(),
-        { tooltip: "Show it in Worktrees, which removes it once nothing is left unpushed" })))
-      .child(div().flex_1());
+        { danger: true, disabled: busy, tooltip: "Delete the merged branch on GitHub" }),
+      Boolean(this.local) && this.button(t, "rv-cleanup", "Clean up worktree", () => this.cleanUp(),
+        { tooltip: "Show it in Worktrees, which removes it once nothing is left unpushed" }),
+    ].filter(Boolean);
   }
+
 
   // The Worktrees panel lists the focused space's checkout and guards removal; show it there.
   cleanUp() {
@@ -776,33 +775,115 @@ export class Review {
     }, { disabled: Boolean(this.busy) && g.state !== "ready", tooltip: g.state === "failed" ? g.error : "Claude walks you through the change: what to read first and what to check" });
   }
 
-  reviewBar(t) {
+  // The review actions that apply now. A merged PR has none: its review is history.
+  reviewActions(t) {
     const d = this.detail, approved = d?.approvedByMe;
-    const stale = Boolean(this.refs && this.head && this.refs.head !== this.head);
-    return h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).bg(t.chrome)
-      .when(this.reviewing, (e) => e
-        .child(div().flex_none().px(8).py(2).rounded(10).bg(t.accent + "30").text_size(11).text_color(t.accent)
-          .child(`Reviewing · ${this.drafts.length} pending`))
-        .child(this.submitMenu(t))
-        .child(this.button(t, "rv-discard", this.confirm === "discard" ? "Discard all pending?" : "Discard",
+    if (!this.pr?.open) return [];
+    if (this.pr?.mine || this.pr?.merged) return [];
+    if (this.reviewing) {
+      return [
+        this.submitMenu(t),
+        this.button(t, "rv-discard", this.confirm === "discard" ? "Discard all pending?" : "Discard",
           (cx) => { if (this.confirm === "discard") this.discard(cx); else { this.confirm = "discard"; cx.notify(); } },
-          { danger: this.confirm === "discard", disabled: Boolean(this.busy) })))
-      .when(!this.reviewing, (e) => e
-        .child(this.button(t, "rv-start-review", "Start review", (cx) => { this.reviewing = true; cx.notify(); },
-          { primary: true, tooltip: "Collect line comments as pending and post them together" }))
-        .child(this.button(t, "rv-approve", this.busy === "Approve" ? "Approving…" : approved ? "✓ Approved" : "Approve", (cx) => this.approve(cx),
-          { disabled: Boolean(this.busy) || !d || approved || !d.canApprove, tooltip: approved ? "Dismiss an approval on GitHub's website" : null })))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
-        .child(this.busy ? `${this.busy}…` : d?.approvedBy?.length ? `Approved by ${d.approvedBy.join(", ")}` : ""))
+          { danger: this.confirm === "discard", disabled: Boolean(this.busy) }),
+      ];
+    }
+    return [
+      this.button(t, "rv-start-review", "Start review", (cx) => { this.reviewing = true; cx.notify(); },
+        { primary: true, tooltip: "Collect line comments as pending and post them together" }),
+      this.button(t, "rv-approve", this.busy === "Approve" ? "Approving…" : approved ? "✓ Approved" : "Approve", (cx) => this.approve(cx),
+        { disabled: Boolean(this.busy) || !d || approved || !d.canApprove, tooltip: approved ? "Dismiss an approval on GitHub's website" : null }),
+    ];
+  }
+
+  // The author's primary action: the merge, with its confirmation in place.
+  mergeAction(t) {
+    const p = this.pr;
+    if (!p?.mine || !p.open) return null;
+    const busy = Boolean(this.busy) || !this.refs;
+    if (this.confirm !== "merge" && (p.changesRequested || this.threads.some(th => !th.resolved))) {
+      return this.button(t, "rv-read-feedback", "Read feedback", cx => this.openThreads(this.threads.some(th => !th.resolved), cx), { primary: true });
+    }
+    if (this.confirm !== "merge") {
+      return p.ready ? this.button(t, "rv-merge", "Merge…", (cx) => { this.confirm = "merge"; cx.notify(); }, { primary: true, disabled: busy }) : null;
+    }
+    return h_flex().flex_none().gap(8).items_center()
+      .child(div().flex_none().max_w(320).truncate().text_size(11.5).child(`Merge into ${this.refs?.baseRef ?? this.r.target} at ${p.head.slice(0, 8)}?`))
+      .child(this.button(t, "rv-merge-go", this.busy === "Merge" ? "Merging…" : "Confirm merge", (cx) => this.merge(cx), { primary: true, disabled: busy }))
+      .child(this.button(t, "rv-merge-x", "Cancel", (cx) => { this.confirm = null; cx.notify(); }));
+  }
+
+  // Is this pane too narrow for the diff, the file list and the guide side by side?
+  compact() { return (this.paneWidth ?? WIDE) < WIDE; }
+
+  // The queue panel is on screen (the user may have opened it; resizing never closes it).
+  queueShown() {
+    const find = (n) => n?.id === "panel" ? n : (n?.children ?? []).map(find).find(Boolean);
+    const panel = find(layout());
+    return Boolean(panel) && !panel.hidden;
+  }
+
+  // Every tool that is not part of the 2-row header's steady state. Reachable in ⋯ at any width,
+  // so nothing is lost to a narrow pane.
+  extraTools(t) {
+    const origin = Boolean(shared(`review.origin:${this.r.url?.toLowerCase()}`));
+    return [
+      ...this.reviewActions(t).slice(1),
+      ...(this.pr?.merged ? this.mergedActions(t) : this.authorActions(t)),
+      Boolean(this.local) && this.button(t, "rv-local", "Go to worktree", (cx) => this.goToLocal(cx), { disabled: Boolean(this.busy), tooltip: this.local }),
+      Boolean(this.local) && this.button(t, "rv-diffr", "diffr", () => openDiffr(this.local, this.r.on), { tooltip: "Review the worktree's changes in diffr beside its agent" }),
+      !this.local && Boolean(this.pr?.open) && this.button(t, "rv-checkout", this.busy === "Check out" ? "Checking out…" : "Check out",
+        (cx) => this.checkOut(cx), { disabled: Boolean(this.busy), tooltip: "Make a worktree of this PR's branch and open it with an agent" }),
+      Boolean(this.r.url) && this.button(t, "rv-web", "GitHub ↗", () => this.openUrl()),
+      this.button(t, "rv-claude", "Ask Claude", (cx) => this.askClaude(this.box.value().trim() || "Give me a short orientation: what this PR changes, where the risk is, and what you'd check first.", cx, () => this.box.set_value("")),
+        { disabled: Boolean(this.busy), tooltip: "Open Claude beside the diff with this PR as context (or ask the one already here)" }),
+      origin && this.button(t, "rv-queue", "Back to queue", () => backToQueue(this.r), { tooltip: "Show the pull requests waiting for you" }),
+      this.compact() && this.queueShown() && this.button(t, "rv-queue-hide", "Hide queue", () => run("layout.hide", { id: "panel" }),
+        { tooltip: "Give the review the full width" }),
+    ].filter(Boolean);
+  }
+
+  overflowMenu(t, items) {
+    const panel = v_flex().id("rv-more-panel").w(240).p(6).gap(2).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
+      .children(items.map((item, i) => v_flex().id(`rv-more-${i}`).w_full().items_start().child(item)));
+    return Popover.new("rv-more").open(Boolean(this.moreMenu))
+      .on_open_change((o, cx) => { this.moreMenu = o; cx.notify(); })
+      .trigger(div().id("rv-more-trigger").flex_none().h(26).px(10).flex().items_center().rounded(6).border_1().border_color(t.border)
+        .text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("More actions").child("⋯"))
+      .content(panel);
+  }
+
+  // Row one: who the PR is, then what its state asks of me. Checks and reviewers stay visible:
+  // a failed check is the first thing a reviewer needs to see. Everything occasional is in ⋯.
+  identityRow(t) {
+    const r = this.r, d = this.detail, room = !this.compact();
+    const stale = Boolean(this.refs && this.head && this.refs.head !== this.head);
+    const branch = this.pr?.branch ?? r.branch, target = this.refs?.baseRef ?? r.target;
+    const author = d?.author ?? r.author;
+    const where = [author, branch && target ? `${branch} → ${target}` : branch ?? target].filter(Boolean).join(" · ");
+    const extras = this.extraTools(t);
+    const status = this.busy ? `${this.busy}…` : this.pr?.merged ? "Merged" : this.pr && !this.pr.open ? "Closed" : this.pr?.status;
+    const primary = this.mergeAction(t) ?? this.reviewActions(t)[0] ?? null;
+    return h_flex().h(40).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().min_w(0).truncate().font_semibold().child(d?.title ?? r.title ?? `${r.repo}#${r.number}`))
+        .when(room && Boolean(where), (e) => e.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(where))))
+      .when(room, (e) => e
+        .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${this.files.reduce((n, f) => n + f.add, 0)}`))
+        .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${this.files.reduce((n, f) => n + f.del, 0)}`)))
+      .when((room || !this.pr?.open) && Boolean(status), (e) => e.child(div().flex_none().max_w(180).truncate().text_size(11).text_color(t.dim).child(status)))
+      .when(Boolean(this.reviewing) && !this.pr?.mine, (e) => e.child(div().flex_none().px(8).py(2).rounded(10).bg(t.accent + "30").text_size(11).text_color(t.accent)
+        .child(`Reviewing · ${this.drafts.length} pending`)))
+      .when(Boolean(primary), (e) => e.child(primary))
       .when(stale, (e) => e.child(this.button(t, "rv-update", "Update", (cx) => this.update(cx), { primary: true, tooltip: "New commits were pushed: fetch them" })))
-      .children([this.reviewersChip(t), this.checksChip(t), this.guideButton(t)].filter(Boolean))
-      .child(this.button(t, "rv-claude", "Ask Claude", (cx) => this.askClaude(this.box.value().trim() || "Give me a short orientation: what this PR changes, where the risk is, and what you'd check first.", cx, () => this.box.set_value("")),
-        { disabled: Boolean(this.busy), tooltip: "Open Claude beside the diff with this PR as context (or ask the one already here)" }));
+      .children([this.checksChip(t), this.reviewersChip(t), this.guideButton(t)].filter(Boolean))
+      .when(extras.length > 0, (e) => e.child(this.overflowMenu(t, extras)));
   }
 
   // The guide: summary, then stops in reading order. Go jumps to a stop's line; a stop with a
   // suggested comment can be accepted as a pending comment, opened to edit first, or dropped.
-  guidePanel(t) {
+  guidePanel(t, full = false) {
     const g = this.guide, sev = SEVERITY(t);
     let body;
     if (g.state === "running") body = [div().p(12).text_size(12).text_color(t.dim).child(`Claude is reading the change (${ago(g.since)} so far). This takes a minute or two.`)];
@@ -842,7 +923,7 @@ export class Review {
           .child(div().w_full().text_size(11.5).child(TextView.markdown("rv-g-wrap", gd.wrapUp).scrollable(false)))] : []),
       ];
     }
-    return v_flex().id("rv-guide-panel").w(380).h_full().flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.surface)
+    return v_flex().id("rv-guide-panel").when(!full, (e) => e.w(380).flex_none().border_l(1)).h_full().min_h(0).bg(t.surface)
       .child(h_flex().h(34).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().text_size(11.5).font_semibold().text_color(t.ansi5).child("✦ Review guide"))
         .when(g.state === "ready" || g.state === "failed", (e) => e.child(div().id("rv-guide-again").text_size(11).text_color(t.dim).cursor_pointer()
@@ -957,7 +1038,7 @@ export class Review {
   }
 
 
-  render() {
+  render(cx) {
     const t = theme(), r = this.r, marks = this.marks();
     const show = shared("review.show");
     if (show && show.at !== this.shown && show.pr === r.url?.toLowerCase()) {
@@ -966,32 +1047,16 @@ export class Review {
       else if (show.view === "threads") enterThreads(this, false);
       else { this.view_ = viewName(show.view); this.menuId = null; }
     }
-    const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const draftFiles = new Map();
     for (const d of this.drafts) draftFiles.set(d.anchor.path, (draftFiles.get(d.anchor.path) ?? 0) + 1);
     const threadFiles = new Map();
     for (const th of this.threads) threadFiles.set(th.path, (threadFiles.get(th.path) ?? 0) + 1);
-    const unresolved = this.threads.filter((th) => !th.resolved).length;
-
-    const header = h_flex().h(40).flex_none().px(14).gap(10).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
-      .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.detail?.title ?? r.title))
-      .child(div().flex_none().max_w(260).truncate().text_size(11).text_color(t.dim).child([this.detail?.author ?? r.author, (this.pr?.branch ?? r.branch) && `${this.pr?.branch ?? r.branch} → ${this.refs?.baseRef ?? r.target ?? ""}`].filter(Boolean).join(" · ")))
-      .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${add}`))
-      .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${del}`))
-      .when(Boolean(this.local), (e) => e
-        .child(this.button(t, "rv-local", "Go to worktree", (cx) => this.goToLocal(cx), { disabled: Boolean(this.busy), tooltip: this.local }))
-        .child(this.button(t, "rv-diffr", "diffr", () => openDiffr(this.local, this.r.on), { tooltip: "Review the worktree's changes in diffr beside its agent" })))
-      .when(!this.local && Boolean(this.pr?.open), (e) => e.child(this.button(t, "rv-checkout", this.busy === "Check out" ? "Checking out…" : "Check out",
-        (cx) => this.checkOut(cx), { disabled: Boolean(this.busy), tooltip: "Make a worktree of this PR's branch and open it with an agent" })))
-      .when(Boolean(r.url), (e) => e.child(this.button(t, "rv-web", "Open ↗", () => this.openUrl())));
-
-    const tabs = h_flex().h(36).flex_none().px(12).gap(10).items_center().border_b(1).border_color(t.border).text_size(11.5)
-      .children([["overview", "Overview"], ["files", `Files ${this.files.length || ""}`],
-        ["threads", `Threads ${this.detail ? this.detail.threads.length : ""}${unresolved ? ` · ◆${unresolved}` : ""}`]]
+    const all = this.detail?.threads ?? [];
+    const tabs = h_flex().h(34).flex_none().px(12).gap(10).items_center().border_b(1).border_color(t.border).text_size(11.5)
+      .children([["overview", "Overview"], ["files", `Files ${this.files.length || ""}`], ["threads", `Threads ${all.length || ""}`]]
         .map(([k, label]) => div().id(`rv-view-${k}`).px(8).py(4).rounded(5).cursor_pointer()
           .when(this.view_ === k, (e) => e.bg(t.selected).text_color(t.foreground)).when(this.view_ !== k, (e) => e.text_color(t.muted).hover((s) => s.bg(t.hover)))
-          .on_click((_e, cx) => { this.view_ = k; this.menuId = null; cx.notify(); }).child(label.trim())))
+          .on_click((_e, cx) => { this.view_ = k; if (k === "threads") this.openThreads(false, cx); else cx.notify(); }).child(label.trim())))
       .when(this.view_ === "files", (e) => e.child(this.commitPicker(t))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(this.scopeLoading || this.loading ? "Loading diff…" : this.commit
           ? "Single-commit diff · All commits for inline comments" : "")));
@@ -1020,9 +1085,17 @@ export class Review {
     const body = this.view_ === "threads" ? threadsView(this, t)
       : this.view_ === "overview" ? overviewView(this, t)
       : h_flex().flex_1().min_h(0).items_start().child(this.fileList(t, draftFiles, threadFiles)).child(diff);
+    // Narrow: the guide takes the body instead of a column that squeezes the diff and the
+    // file list. Its stops still jump to code, which closes it again (goTo).
+    const room = this.compact();
 
     return v_flex().id("review").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.view.handle)
+      .on_size_change(({ width }, cx) => {
+        const was = this.compact();
+        this.paneWidth = width; // logical px, the units on_size_change reports
+        if (this.compact() !== was) cx.notify();
+      })
       .on_modifiers_changed((e) => { this.shift = e.modifiers.shift; })
       .on_key_down((e, cx) => {
         this.tab ??= focused()?.tab ?? null;
@@ -1032,14 +1105,12 @@ export class Review {
           this.view.handle.focus(); cx.stop_propagation(); cx.notify();
         }
       })
-      .child(header)
-      .children([this.authorBar(t)].filter(Boolean))
-      .child(this.reviewBar(t))
+      .child(this.identityRow(t))
       .child(tabs)
       .when(Boolean(this.error), (e) => e.child(div().px(14).py(3).text_size(11).text_color(t.ansi1).child(this.error)))
       .when(Boolean(this.note), (e) => e.child(div().px(14).py(3).text_size(11).text_color(/failed/.test(this.note) ? t.ansi1 : t.muted).child(this.note)))
       .child(h_flex().flex_1().min_h(0).items_start()
-        .child(v_flex().flex_1().h_full().min_w(0).min_h(0).child(body))
-        .when(this.showGuide, (e) => e.child(this.guidePanel(t))));
+        .child(v_flex().flex_1().h_full().min_w(0).min_h(0).child(room && this.showGuide ? this.guidePanel(t, true) : body))
+        .when(this.showGuide && !room, (e) => e.child(this.guidePanel(t))));
   }
 }
