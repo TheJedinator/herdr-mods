@@ -11,7 +11,7 @@ const { matcher, prFields } = await import('../mods/review/lib.js');
 hooks.deregister();
 delete globalThis.herdr;
 
-const pr = { number: 37247, title: 'Index Kyriba confirmation files', author: 'ducngn', repo: 'acme/fort-knox', branch: 'ducngn/kyriba-delivery' };
+const pr = { number: 37247, title: 'Index Kyriba confirmation files', author: 'ducngn', repo: 'acme/some-repo', branch: 'ducngn/kyriba-delivery' };
 const hit = (query, row = pr) => matcher(query, prFields)(row);
 
 test('every word must appear, in any order and any case', () => {
@@ -26,14 +26,14 @@ test('a PR is found by number, with or without #, and by author, repo and branch
   assert.equal(hit('#37247'), true);
   assert.equal(hit('3'), true);
   assert.equal(hit('ducngn'), true);
-  assert.equal(hit('fort-knox'), true);
+  assert.equal(hit('some-repo'), true);
   assert.equal(hit('kyriba-delivery'), true);
 });
 
 test('"/" and "-" are interchangeable, so a path-like query finds a slug branch', () => {
   assert.equal(hit('ducngn/kyriba'), true);
   assert.equal(hit('kyriba delivery'), true);
-  assert.equal(hit('fort/knox'), true);
+  assert.equal(hit('some/repo'), true);
 });
 
 test('a quoted phrase matches as one, and an empty query keeps everything', () => {
