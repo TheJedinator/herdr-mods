@@ -11,7 +11,7 @@ const { matcher, prFields } = await import('../mods/review/lib.js');
 hooks.deregister();
 delete globalThis.herdr;
 
-const pr = { number: 37247, title: 'Index Kyriba confirmation files', author: 'ducngn', repo: 'wealthsimple/fort-knox', branch: 'ducngn/kyriba-delivery' };
+const pr = { number: 37247, title: 'Index Kyriba confirmation files', author: 'ducngn', repo: 'acme/fort-knox', branch: 'ducngn/kyriba-delivery' };
 const hit = (query, row = pr) => matcher(query, prFields)(row);
 
 test('every word must appear, in any order and any case', () => {
