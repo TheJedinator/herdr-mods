@@ -44,7 +44,7 @@ globalThis.reviewHeaderBackToQueue = (r) => { globalThis.reviewHeaderBackToQueue
 const { Review } = await import('../mods/review/diff.js');
 hooks.deregister();
 
-const cx = { spawn() {}, notify() {}, timer: { every() {}, after() {} } };
+const cx = { new: Cls => new Cls(), spawn() {}, notify() {}, timer: { every() {}, after() {} } };
 const base = { host: 'github.com', repo: 'o/r', number: 4, url: 'https://github.com/o/r/pull/4', clone: '/tmp/r', on: null, title: 'Fix', branch: 'topic', target: 'main' };
 const review = (extra = {}) => { services.props = () => ({ review: { ...base, ...extra } }); return new Review({}, cx); };
 
