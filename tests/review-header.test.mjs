@@ -140,3 +140,14 @@ test('Back to queue shows when a source tab is recorded, and calls the helper', 
   services.shared = () => undefined;
   assert.ok(!ids(arrived(review(), {}).extraTools({})).has('rv-queue'), 'no source tab, no way back');
 });
+
+test('a narrow pane devotes its width to the diff until a file is requested', () => {
+  const r = arrived(review(), {}); r.paneWidth = 640;
+  assert.ok(ids(r.render(cx)).has('rv-pick-file'));
+  assert.ok(!ids(r.render(cx)).has('rv-files'));
+  r.showFileList = true;
+  assert.ok(ids(r.render(cx)).has('rv-files'));
+  assert.ok(ids(r.render(cx)).has('rv-close-files'));
+  r.open = 'app.js'; r.pick('app.js', cx);
+  assert.ok(ids(r.render(cx)).has('rv-pick-file'));
+});

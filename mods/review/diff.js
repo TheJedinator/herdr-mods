@@ -250,6 +250,7 @@ export class Review {
   }
 
   pick(path, cx) {
+    if (this.showFileList) { this.showFileList = false; cx.notify(); }
     if (this.open === path) return;
     this.open = path; this.rows = []; this.sel = null; cx.notify();
     cx.spawn(async (cx) => { try { await this.load(path); } catch (e) { this.error = msg(e); } cx.notify(); });
@@ -985,9 +986,10 @@ export class Review {
   fileList(t, draftFiles, threadFiles) {
     const rows = this.fileMode === "tree" ? fileTree(this.files, this.collapsed)
       : this.files.map((file) => ({ kind: "file", name: file.path, path: file.path, depth: 0, add: file.add, del: file.del, file }));
-    return v_flex().w(280).h_full().flex_none().min_h(0).border_r(1).border_color(t.border)
+    return v_flex().when(this.compact(), e => e.w_full()).when(!this.compact(), e => e.w(280)).h_full().flex_none().min_h(0).border_r(1).border_color(t.border)
       .child(h_flex().h(34).flex_none().px(8).gap(6).items_center()
         .child(div().flex_1().text_size(11).text_color(t.dim).child(`${this.files.length} files`))
+        .when(this.compact(), e => e.child(this.button(t, "rv-close-files", "Back to diff", cx => { this.showFileList = false; cx.notify(); })))
         .children(["list", "tree"].map((mode) => this.button(t, `rv-files-${mode}`, mode === "list" ? "List" : "Tree", (cx) => {
           this.fileMode = mode; setShared("review.fileMode", mode); cx.notify();
         }, { primary: this.fileMode === mode }))))
@@ -1041,6 +1043,7 @@ export class Review {
 
     const diff = v_flex().flex_1().h_full().min_w(0).min_h(0)
       .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted)
+        .when(this.compact(), e => e.child(this.button(t, "rv-pick-file", "Choose file", cx => { this.showFileList = true; cx.notify(); })))
         .child(div().flex_1().min_w(0).truncate().child(this.file(this.open)?.oldPath ? `${this.file(this.open).oldPath} → ${this.open}` : (this.open ?? "")))
         .when(!this.api, (e) => e.child(div().id("rv-full").flex_none().px(8).py(1).rounded(5).border_1().border_color(this.full ? t.accent : t.border)
           .text_color(this.full ? t.accent : t.muted).cursor_pointer().tooltip("Show the whole file around the changes")
@@ -1062,7 +1065,8 @@ export class Review {
 
     const body = this.view_ === "threads" ? threadsView(this, t)
       : this.view_ === "overview" ? overviewView(this, t)
-      : h_flex().flex_1().min_h(0).items_start().child(this.fileList(t, draftFiles, threadFiles)).child(diff);
+      : this.compact() && this.showFileList ? this.fileList(t, draftFiles, threadFiles)
+      : h_flex().flex_1().min_h(0).items_start().when(!this.compact(), e => e.child(this.fileList(t, draftFiles, threadFiles))).child(diff);
     // Narrow: the guide takes the body instead of a column that squeezes the diff and the
     // file list. Its stops still jump to code, which closes it again (goTo).
     const room = this.compact();
