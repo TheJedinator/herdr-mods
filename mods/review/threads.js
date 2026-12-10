@@ -8,7 +8,6 @@ import { noteBody, preview } from "./blocks.js";
 // unread until it is expanded, and expanding advances Mine's seen watermark no further than
 // the oldest thread still unread.
 
-const PROSE = 720; // prose measure: long bodies never run the full table width
 const VIEWS = ["overview", "files", "threads"];
 
 export const viewName = (v) => (v === "conversation" ? "threads" : VIEWS.includes(v) ? v : "files");
@@ -169,7 +168,7 @@ function body(r, t, th) {
   const notes = [...th.notes].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
   const replying = r.replyToId === th.id;
   return v_flex().w_full().gap(6)
-    .children(notes.map((n, k) => v_flex().max_w(PROSE).w_full().pl(k ? 44 : 32).pr(16).py(3).gap(3)
+    .children(notes.map((n, k) => v_flex().w_full().min_w(0).pl(k ? 44 : 32).pr(16).py(3).gap(3)
       .child(h_flex().gap(8).text_size(11)
         .child(div().font_semibold().child(n.author || "ghost"))
         .child(div().text_color(t.dim).child(ago(n.at)))
@@ -177,7 +176,7 @@ function body(r, t, th) {
       .child(div().w_full().text_size(12).child(noteBody(t, `rv-th-n-${th.id}-${k}`, n.body, r.folds, r.parsed)))))
     .child(v_flex().px(16).gap(6).pb(4)
       .child(actions(r, t, th))
-      .when(replying, (e) => e.child(v_flex().max_w(PROSE).w_full().gap(6)
+      .when(replying, (e) => e.child(v_flex().w_full().min_w(0).gap(6)
         .child(div().id("rv-th-reply-box").rounded(6).border_1().border_color(t.accent).p(6).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Textarea.new(r.convReply).w_full().text_size(12).text_color(t.foreground)))
@@ -192,13 +191,13 @@ export function overview(r, t) {
   return div().id("rv-overview").flex_1().min_h(0).overflow_y_scrollbar()
     .child(v_flex().w_full().pb(16)
       .children([freshBar(r, t)].filter(Boolean))
-      .child(v_flex().max_w(PROSE).p(16).gap(10)
+      .child(v_flex().w_full().min_w(0).p(16).gap(10)
         .child(div().text_size(10.5).text_color(t.dim).child("DESCRIPTION"))
         .child(div().w_full().text_size(12.5)
           .child(d ? TextView.markdown(`rv-desc-${r.r.number}`, d.description || "_No description._").scrollable(false) : "Loading…"))
         .when(unresolved > 0, (e) => e.child(r.button(t, "rv-open-unresolved", `◆ ${unresolved} unresolved thread${unresolved === 1 ? "" : "s"}`,
           (cx) => r.openThreads(true, cx), { tooltip: "Read the feedback that still needs an answer" }))))
-      .child(v_flex().max_w(PROSE).px(16).gap(6)
+      .child(v_flex().w_full().min_w(0).px(16).gap(6)
         .child(div().id("rv-cv-comment").rounded(6).border_1().border_color(t.border).p(6).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Textarea.new(r.convComment).w_full().text_size(12).text_color(t.foreground)))
