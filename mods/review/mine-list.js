@@ -13,6 +13,7 @@ const spinner = t => svg('mods/workspace-chrome/spinner.svg').size(12).flex_none
 const button = (t, id, label, click) => h_flex().id(id).flex_none().items_center().gap(3).rounded(4).px(5).py(2)
   .text_color(t.accent).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => click(cx)).child(label);
 const key = pr => `${pr.repo}#${pr.number}`;
+const unread = pr => pr.activity && Date.parse(pr.activity) > (Date.parse(localStorage.getItem(`review.seen:${pr.url}`)) || 0);
 const ID = pr => `${pr.repo.replace(/\//g, "-")}-${pr.number}`;
 
 // The Mine segment: my open PRs across repos, grouped by what they need from me — attention,
@@ -98,7 +99,8 @@ export class MinePRs {
     if (pr.merged) return { text: `merged into ${pr.target}` };
     if (pr.unresolved) return { text: `${pr.unresolved} unresolved`, view: "unresolved" };
     if (pr.failed) return { text: "CI failing" };
-    if (pr.changesRequested) return { text: "Changes requested" };
+    if (pr.changesRequested) return { text: "Changes requested", view: "threads" };
+    if (unread(pr)) return { text: "New feedback", view: "threads" };
     return { text: pr.status };
   }
 
@@ -107,7 +109,7 @@ export class MinePRs {
     const idle = agent?.terminal && agent.status === 'idle';
     const canAssign = !pr.merged && (!agent?.terminal || idle);
     const list = [['web', 'GitHub ↗', cx => cx.open_url(pr.url)],
-      ['conversation', 'Conversation', cx => this.open(pr, cx, 'conversation')]];
+      ['threads', 'Threads', cx => this.open(pr, cx, 'threads')]];
     if (agent?.terminal) list.push(['agent', `View ${agent.status} agent`, cx => this.task(pr, 'agent', cx, async () => {
       const current = await findAgent(pr);
       this.agentMap.set(pr.url, current);
@@ -141,12 +143,11 @@ export class MinePRs {
     const pending = this.busy?.pr === pr ? this.busy.action : null;
     const reason = this.reason(pr);
     const items = this.actions(pr, agent);
-    return v_flex().id(pr.url).flex_none().gap(2).px(8).py(5).rounded(5).cursor_pointer()
+    return v_flex().id(pr.url).flex_none().min_w(0).gap(2).px(8).py(6).rounded(5).cursor_pointer()
       .when(sel, e => e.bg(t.selected)).hover(s => s.bg(t.hover))
       .on_click((_e, cx) => this.open(pr, cx))
-      .child(h_flex().gap(6).items_center().min_w(0)
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(pr.title))
-        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(key(pr))))
+      .child(div().w_full().truncate().font_semibold().text_size(12.5).tooltip(pr.title).child(pr.title))
+      .child(div().w_full().truncate().text_size(10.5).text_color(t.dim).child(key(pr)))
       .child(h_flex().gap(6).items_center().min_w(0)
         .child(h_flex().flex_none().gap(3).items_center().rounded(4).px(4).text_size(10.5)
           .text_color(reason.view ? t.blocked : t.muted)
@@ -164,7 +165,7 @@ export class MinePRs {
     const s = { attention: [], ready: [], waiting: [], merged: [] };
     for (const pr of this.rows.filter(match)) {
       if (pr.merged) s.merged.push(pr);
-      else if (pr.needsAuthor || pr.unresolved) s.attention.push(pr);
+      else if (pr.needsAuthor || pr.unresolved || unread(pr)) s.attention.push(pr);
       else if (pr.ready) s.ready.push(pr);
       else s.waiting.push(pr);
     }

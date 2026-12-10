@@ -367,7 +367,7 @@ export class Panel {
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.load(cx); this.mine.refresh(cx); }).child("Refresh")))
       .child(h_flex().flex_none().mx(8).mt(8).p(2).gap(2).rounded(6).bg(t.chrome)
         .child(this.segment(t, "mine", `Mine ${this.mine.rows.filter((r) => !r.merged).length || ""}`.trim()))
-        .child(this.segment(t, "reviewing", `Reviewing${rows.length ? ` ${rows.length}` : ""}`)))
+        .child(this.segment(t, "reviewing", `Review requests ${this.rows.length || ""}`.trim())))
       .child(div().flex_none().mx(8).mt(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.input)
         .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground)))
       .when(!mine, (e) => e.child(this.advancedRow(t, teams)))

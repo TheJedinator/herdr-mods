@@ -70,10 +70,10 @@ async function fixture() {
 test('attention comes first, ready second, and waiting and merged start folded', async () => {
   const f = await fixture();
   services.loadPRs = async () => [
-    { ...f.pr, title: 'Pending review', ready: false, failed: false, unresolved: 0 },
+    { ...f.pr, title: 'Pending review', ready: false, failed: false, unresolved: 0, activity: null },
     { ...f.pr, title: 'Review feedback', failed: false },
     { ...f.pr, title: 'Broken CI', needsAuthor: true, ready: false, unresolved: 0 },
-    { ...f.pr, title: 'Ship this', failed: false, unresolved: 0 },
+    { ...f.pr, title: 'Ship this', failed: false, unresolved: 0, activity: null },
     { ...f.pr, title: 'Already merged', merged: true },
   ];
   f.list.refresh(f.cx); await f.done();
@@ -99,15 +99,19 @@ test('secondary actions hide behind ⋯, so a row carries no merge button', asyn
   const f = await fixture();
   f.click('⋯')();
   assert.ok(!f.tree().some(item => typeof item === 'string' && /Merge/.test(item)));
-  f.click('Conversation')();
-  assert.deepEqual(f.opened, [[4, 'conversation']]);
+  f.click('Threads')();
+  assert.deepEqual(f.opened, [[4, 'threads']]);
 });
 
-test('opening a PR records no read state; only unresolved threads are counted', async () => {
+test('new feedback stays actionable until the threads have been read', async () => {
   const f = await fixture();
-  assert.ok(!f.tree().includes('📩 Unread'));
-  f.click('Conversation')();
-  assert.ok([...f.store.keys()].every(k => !k.startsWith('review.seen')));
+  services.loadPRs = async () => [{ ...f.pr, ready: false, failed: false, unresolved: 0 }];
+  f.list.refresh(f.cx); await f.done();
+  f.click('New feedback')();
+  assert.deepEqual(f.opened, [[4, 'threads']]);
+  assert.ok(f.tree().includes('Needs attention'));
+  f.store.set(`review.seen:${f.pr.url}`, f.pr.activity);
+  assert.ok(!f.tree().includes('Needs attention') && f.tree().includes('Waiting'));
 });
 
 test('duplicate clicks start one repair; a cancelled clone pick leaves no message', async () => {
@@ -153,8 +157,8 @@ test('the keyboard list leaves folded rows out, so arrows never land on a hidden
   const f = await fixture();
   services.loadPRs = async () => [
     { ...f.pr, title: 'Needs me', failed: false },
-    { ...f.pr, number: 5, title: 'Ship it', ready: true, failed: false, unresolved: 0 },
-    { ...f.pr, number: 6, title: 'Waiting', ready: false, failed: false, unresolved: 0 },
+    { ...f.pr, number: 5, title: 'Ship it', ready: true, failed: false, unresolved: 0, activity: null },
+    { ...f.pr, number: 6, title: 'Waiting', ready: false, failed: false, unresolved: 0, activity: null },
     { ...f.pr, number: 7, title: 'Merged', merged: true },
   ];
   f.list.refresh(f.cx); await f.done();
