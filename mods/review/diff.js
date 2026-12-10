@@ -48,7 +48,7 @@ export class Review {
     this.files = []; this.rows = []; this.open = null; this.sel = null;
     this.threads = []; this.drafts = []; this.reviewing = false;
     this.event = "COMMENT";
-    this.view_ = this.r.view === "conversation" ? "conversation" : "files";
+    this.view_ = ["conversation", "threads", "unresolved"].includes(this.r.view) ? "conversation" : "files";
     this.folds = new Map(); this.parsed = new Map(); // comment disclosures: open state, parsed bodies
     this.shown = shared("review.show")?.at; // a request from before this tab opened is not for it
     this.full = false;          // whole file instead of hunks
@@ -741,7 +741,7 @@ export class Review {
     const p = this.pr;
     if (!p) return;
     this.act("Check out", async () => {
-      const w = await checkout({ repo: this.r.repo, number: this.r.number, branch: p.branch, fork: p.fork, target: this.refs?.baseRef ?? this.r.target,
+      const w = await checkout({ host: this.r.host, repo: this.r.repo, number: this.r.number, branch: p.branch, fork: p.fork, target: this.refs?.baseRef ?? this.r.target,
         clone: this.r.clone, on: this.r.on });
       if (!w) return "No clone chosen";
       this.local = w.path;
@@ -1000,7 +1000,7 @@ export class Review {
   render() {
     const t = theme(), r = this.r, marks = this.marks();
     const show = shared("review.show");
-    if (show?.pr === `${r.repo}#${r.number}` && show.at !== this.shown) { this.shown = show.at; this.view_ = show.view; }
+    if (show && show.pr === r.url?.toLowerCase() && show.at !== this.shown) { this.shown = show.at; this.view_ = ["threads", "unresolved"].includes(show.view) ? "conversation" : show.view; }
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const draftFiles = new Map();
     for (const d of this.drafts) draftFiles.set(d.anchor.path, (draftFiles.get(d.anchor.path) ?? 0) + 1);
@@ -1011,7 +1011,7 @@ export class Review {
     const header = h_flex().h(40).flex_none().px(14).gap(10).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.detail?.title ?? r.title))
-      .child(div().flex_none().max_w(260).truncate().text_size(11).text_color(t.dim).child(`${this.detail?.author ?? r.author ?? ""} · ${r.branch} → ${r.target}`))
+      .child(div().flex_none().max_w(260).truncate().text_size(11).text_color(t.dim).child([this.detail?.author ?? r.author, (this.pr?.branch ?? r.branch) && `${this.pr?.branch ?? r.branch} → ${this.refs?.baseRef ?? r.target ?? ""}`].filter(Boolean).join(" · ")))
       .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${add}`))
       .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${del}`))
       .when(Boolean(this.local), (e) => e

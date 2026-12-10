@@ -547,11 +547,11 @@ export default class Spaces extends View {
 
   githubLink(el, badge, t) {
     return el.cursor_pointer().rounded(4).hover(s => s.bg(t.raised))
-      .tooltip(`${pullLabel(badge)} · Open on GitHub`)
+      .tooltip(`${pullLabel(badge)} · Open review`)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        cx.open_url(badge.url);
+        run(`review.open-resume:${encodeURIComponent(badge.url)}`);
       });
   }
 
@@ -614,7 +614,7 @@ export default class Spaces extends View {
             .text_color(t[PULL_COLOUR[badge.kind]] ?? t.dim)
             .when(Boolean(badge.url), el => this.githubLink(el.px(3), badge, t))
             .when(!badge.url, el => el.tooltip(pullLabel(badge)))
-            .child(badge.number ? `#${badge.number}${badge.url ? " ↗" : ""}` : pullSymbol(badge))))
+            .child(badge.number ? `#${badge.number}` : pullSymbol(badge))))
           .when(!tree && Boolean(g) && !g.linked && !w.machine, (el) => el.child(this.newWorktree(g, t))),
       );
   }
@@ -657,7 +657,7 @@ export default class Spaces extends View {
         const symbol = pullSymbol(badge);
         const color = t[PULL_COLOUR[badge.kind]] ?? t.dim;
         const mark = div().absolute().left(2);
-        if (badge.url) return el.child(this.githubLink(mark.id(`space-pr-${w.id}`).text_size(9).text_color(color), badge, t).child("↗"));
+        if (badge.url) return el.child(this.githubLink(mark.id(`space-pr-${w.id}`).text_size(9).text_color(color), badge, t).child("#"));
         return el.child(symbol ? mark.text_size(9).text_color(color).child(symbol) : mark.size(5).rounded(3).bg(color));
       })
       .on_click(() => run("space.select", { id: w.id }))
