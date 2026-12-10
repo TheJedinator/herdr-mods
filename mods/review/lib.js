@@ -151,7 +151,7 @@ export function numstat(out) {
 // matched as "42", and text with "/" or "-" is split so "dev/fix" finds
 // "dev-fix-login". A quoted phrase matches as one.
 const exact = (word) => word.replace(/^#/, "");
-// "/" and "-" are the same in a query: "fort/knox" finds "fort-knox", and the reverse.
+// "/" and "-" are the same in a query: "some/repo" finds "some-repo", and the reverse.
 const loose = (text) => text.replace(/[/-]/g, " ").replace(/\s+/g, " ").trim();
 const words = (text) => (String(text ?? "").match(/\S*"[^"]*"\S*|\S+/g) ?? [])
   .map((tok) => tok.replace(/^"|"$/g, "").toLowerCase()).filter(Boolean);
