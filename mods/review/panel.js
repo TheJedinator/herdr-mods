@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
 import { focused, spaces, panes, theme, run, shared, setShared, notify, setBadge, window, checking } from "herdr";
-import { repoAt, msg, prMeta } from "./lib.js";
+import { repoAt, msg, prMeta, matcher, prFields } from "./lib.js";
 import * as host from "./hosting.js";
 import { reviewScope, POLL_MS } from "./config.js";
 import { parse, rewrite, PICKERS, PEOPLE, picked, hasToken, toggle } from "./filters.js";
@@ -137,10 +137,9 @@ export class Panel {
 
   // Rows the filter and the You toggle keep, before folding.
   matching() {
-    const f = this.filter.toLowerCase().replace(/^#/, "");
     const only = this.only && !this.quals.length; // search rows have no `why`
-    return this.rows.filter((r) => (!only || r.why === "you")
-      && (!f || `${r.number} ${r.title} ${r.author} ${r.repo} ${r.branch}`.toLowerCase().includes(f)));
+    const hit = matcher(this.filter, prFields);
+    return this.rows.filter((r) => (!only || r.why === "you") && hit(r));
   }
 
   // The rows to draw: a folded repo hides its rows but keeps its heading.
@@ -272,7 +271,7 @@ export class Panel {
     if (this.at >= list.length) this.at = Math.max(0, list.length - 1);
     const org = !this.repo;
     const { org: orgName, teams = [] } = this.scope ?? {};
-    const body = mine ? this.mine.body(t, this.filter.toLowerCase().replace(/^#/, "")) : [];
+    const body = mine ? this.mine.body(t, this.filter) : [];
     if (mine) { /* the Mine segment draws its own states */ }
     else if (this.error && !this.rows.length) body.push(div().p(8).text_size(12).text_color(t.ansi1).child(this.error));
     else if (!this.loaded) body.push(div().p(8).text_size(12).text_color(t.dim).child("Loading…"));

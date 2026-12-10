@@ -31,6 +31,11 @@ POWER_MODS = [
     "toast-names",
 ]
 
+# Mods this profile used to install and no longer does. A real directory under
+# mods/ with one of these names is backed up and then removed: layouts and keys
+# here no longer address them.
+RETIRED_MODS = ["project"]
+
 SKIP_DIRS = {".git", "node_modules", "__pycache__"}
 GENERATED_NAMES = {"jsconfig.json", ".DS_Store"}
 PRIVATE_NAMES = {"factories.json"}
@@ -141,6 +146,20 @@ def preview_tweak(main_js):
     return main_js.replace(needle, replacement)
 
 
+SPACES_PLUS = (
+    '.child(this.button(t, "space-new", "plus", "New space", () => run("space.new"))))',
+    '.child(this.button(t, "space-new", "plus", "New space", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))',
+)
+
+
+def spaces_sidebar_tweak(main_js):
+    """The sidebar's plus opens the same menu as the tab bar's, not one bare space."""
+    needle, replacement = SPACES_PLUS
+    if main_js.count(needle) != 1:
+        raise Failure("spaces-sidebar: expected exactly one New space button to retarget")
+    return main_js.replace(needle, replacement)
+
+
 def find_node(node, mod):
     if isinstance(node, dict):
         content = node.get("content")
@@ -199,6 +218,7 @@ class Planner:
         self.bin_dir = Path(bin_dir)
         self.directories = set()
         self.changes = []
+        self.removals = []
         self.groups = {}
 
     def check_root(self, root):
@@ -296,6 +316,17 @@ class Planner:
         missing_overrides = set(overrides) - {path.as_posix() for path in files}
         if missing_overrides:
             raise Failure(f"override has no source file in {source}: {sorted(missing_overrides)}")
+
+    def add_removal(self, path, anchor, group):
+        """Removes a retirement: only a real directory of ours, never a symlink."""
+        path = Path(path)
+        self.check_dir(path, anchor)
+        if not os.path.lexists(path):
+            return
+        if path.is_symlink() or not path.is_dir():
+            raise Failure(f"refusing to remove {path}: not a plain directory")
+        self.touch(group, "remove")
+        self.removals.append(path)
 
     def add_json_merge(self, source, target, anchor, group, enabled=True):
         if not enabled:
@@ -445,10 +476,12 @@ def plan(args):
     editor_main = (editor_mod / "main.js").read_text(encoding="utf-8")
     editor_override = {"main.js": preview_tweak(editor_main).encode("utf-8")}
 
+    sidebar_override = {"main.js": spaces_sidebar_tweak((power["spaces-sidebar"] / "main.js").read_text(encoding="utf-8")).encode("utf-8")}
     for name, source in power.items():
         target = app_home / "mods" / name
         existed = target.is_dir() and not target.is_symlink()
-        planner.add_tree(source, target, app_home, f"mods/{name}", "update" if existed else "install")
+        planner.add_tree(source, target, app_home, f"mods/{name}", "update" if existed else "install",
+                         overrides=sidebar_override if name == "spaces-sidebar" else None)
     for name, source in local.items():
         target = app_home / "mods" / name
         existed = target.is_dir() and not target.is_symlink()
@@ -457,6 +490,9 @@ def plan(args):
     existed = target.is_dir() and not target.is_symlink()
     planner.add_tree(editor_mod, target, app_home, "mods/file-editor",
                      "update" if existed else "install", overrides=editor_override)
+
+    for name in RETIRED_MODS:
+        planner.add_removal(app_home / "mods" / name, app_home, f"mods/{name}")
 
     cloud_ok = all(
         (app_home / "mods" / name / "mod.json").is_file()
@@ -508,8 +544,8 @@ def plan(args):
 
 
 def report(planner, check_only):
-    verbs = {"install": "install", "update": "update", "merge": "merge"}
-    done = {"install": "installed", "update": "updated", "merge": "merged"}
+    verbs = {"install": "install", "update": "update", "merge": "merge", "remove": "remove"}
+    done = {"install": "installed", "update": "updated", "merge": "merged", "remove": "removed"}
     for group in sorted(planner.groups):
         action = planner.groups[group]
         if check_only:
@@ -532,7 +568,7 @@ def main(argv=None):
 
     try:
         planner = plan(args)
-        pending = bool(planner.changes) or any(
+        pending = bool(planner.changes) or bool(planner.removals) or any(
             not directory.is_dir() for directory in planner.directories
         )
         if args.check:
@@ -560,12 +596,21 @@ def main(argv=None):
         for change in planner.changes:
             if change["existed"]:
                 backup.save(change["target"])
+        for directory in planner.removals:
+            for target in sorted(directory.rglob("*")):
+                if target.is_file() and not target.is_symlink():
+                    backup.save(target)
         for change in planner.changes:
             target = change["target"]
             try:
                 atomic_write(target, change["data"], change["mode"])
             except OSError as error:
                 raise Failure(f"cannot write {target}: {error}")
+        for directory in planner.removals:
+            try:
+                shutil.rmtree(directory)
+            except OSError as error:
+                raise Failure(f"cannot remove {directory}: {error}")
         report(planner, False)
         if backup.count:
             print(f"backed up {backup.count} changed file(s) to {backup.root}")

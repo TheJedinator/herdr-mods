@@ -271,6 +271,16 @@
           }
         },
         {
+          "id": "launcher",
+          "type": "block",
+          "size": {
+            "px": 34
+          },
+          "content": {
+            "mod": "space-launcher"
+          }
+        },
+        {
           "id": "sidebar-lists",
           "type": "column",
           "divider": {

@@ -619,7 +619,7 @@ export default class Spaces extends View {
       );
   }
 
-  // A repo's main checkout: + opens the project dialog for a worktree of it, by the button.
+  // A repo's main checkout: + opens the launcher on a worktree of it, by the button.
   newWorktree(g, t) {
     return div()
       .id(`space-worktree-${g.top}`)
@@ -635,7 +635,7 @@ export default class Spaces extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "project", kind: "popup", width: 400, height: 150, props: { folder: g.top } });
+        openOverlay({ mod: "space-launcher", kind: "dialog", props: { folder: g.top } });
       })
       .child(svg("mods/workspace-chrome/plus.svg").size(12));
   }
