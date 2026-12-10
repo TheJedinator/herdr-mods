@@ -1,27 +1,31 @@
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Popover } from "gpui-base";
 import { agents, appHome, readTextFile, run } from "herdr";
-import { loadPRs, mergePR } from "./mine.js";
+import { loadPRs } from "./mine.js";
 import { findAgent, repairOrPick } from "./agents.js";
-import { matcher, msg, prFields, prMeta } from "./lib.js";
+import { matcher, msg, prFields } from "./lib.js";
 import { prefetch } from "./clones.js";
 
 const POLL = 60000;
 const SNAPSHOT = "review.mine"; // the last list, drawn at once on start while it refreshes
-const seenKey = url => `review.seen:${url}`;
 const errorText = err => msg(err).slice(0, 800);
 const spinner = t => svg('mods/workspace-chrome/spinner.svg').size(12).flex_none().text_color(t.working).spin(900);
-const button = (t, id, label, click, enabled = true, pending = false) => h_flex().id(id).flex_none().items_center().gap(3).rounded(4).px(5).py(2)
-  .text_color(pending ? t.foreground : enabled ? t.accent : t.dim).when(enabled, e => e.cursor_pointer().hover(s => s.bg(t.hover))
-    .on_click((_e, cx) => { cx.stop_propagation(); click(cx); })).when(pending, e => e.child(spinner(t))).child(label);
-const badge = (text, color) => div().rounded(4).border_1().border_color(color).text_color(color).px(4).child(text);
+const button = (t, id, label, click) => h_flex().id(id).flex_none().items_center().gap(3).rounded(4).px(5).py(2)
+  .text_color(t.accent).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => click(cx)).child(label);
+const key = pr => `${pr.repo}#${pr.number}`;
+const unread = pr => pr.activity && Date.parse(pr.activity) > (Date.parse(localStorage.getItem(`review.seen:${pr.url}`)) || 0);
+const ID = pr => `${pr.repo.replace(/\//g, "-")}-${pr.number}`;
 
-// The Mine segment: my open PRs across repos and the ones merged this week, grouped by what
-// they need from me. A row opens the PR's tab; its buttons merge, open GitHub or send an agent.
+// The Mine segment: my open PRs across repos, grouped by what they need from me — attention,
+// then ready, then waiting and merged folded away. A row opens the PR's tab; its one reason
+// opens the view that names it (unresolved threads), and its other actions sit behind ⋯.
+// Merging stays in the PR's own tab, where the head it will merge is shown.
 export class MinePRs {
   constructor(panel) {
     this.panel = panel;
     this.rows = []; this.agentMap = new Map(); this.due = 0;
+    this.menu = null; // the row whose ⋯ menu is open
+    this.waiting = false; this.merged = false;
     try { this.rows = JSON.parse(localStorage.getItem(SNAPSHOT) ?? "[]"); this.loaded = this.rows.length > 0; } catch { this.rows = []; }
   }
 
@@ -29,7 +33,7 @@ export class MinePRs {
 
   refresh(cx) {
     if (this.panel.dry || this.loading || this.busy) return;
-    this.loading = true; this.arm = null; cx.notify();
+    this.loading = true; cx.notify();
     cx.spawn(async cx => {
       try {
         const raw = await readTextFile(`${appHome()}/review.local.json`);
@@ -72,7 +76,7 @@ export class MinePRs {
 
   task(pr, action, cx, perform) {
     if (this.panel.dry || this.loading || this.loadError || this.busy || !this.rows.includes(pr)) return;
-    this.busy = { pr, action }; this.arm = this.note = null; cx.notify();
+    this.busy = { pr, action }; this.note = null; cx.notify();
     cx.spawn(async cx => {
       try { await perform(cx); }
       catch (err) { this.note = errorText(err); }
@@ -80,10 +84,8 @@ export class MinePRs {
     });
   }
 
-  open(pr, cx, view) {
-    if (pr.activity) localStorage.setItem(seenKey(pr.url), pr.activity);
-    this.panel.open(pr, cx, view);
-  }
+  // Opening the PR is not reading it: the thread watermark moves when Threads are read.
+  open(pr, cx, view) { this.panel.pick?.(pr); this.panel.open(pr, cx, view); }
 
   startRepair(pr, kind, cx) {
     this.task(pr, kind, cx, async () => {
@@ -92,65 +94,114 @@ export class MinePRs {
     });
   }
 
-  row(t, pr) {
-    const agent = this.agentMap.get(pr.url), unread = pr.activity && pr.activity > (localStorage.getItem(seenKey(pr.url)) ?? '');
-    const enabled = !this.loading && !this.busy && !this.loadError;
-    const pending = this.busy?.pr === pr ? this.busy.action : null;
-    const action = (id, label, click) => button(t, id, label, click, enabled, pending === id);
-    const actions = h_flex().flex_wrap().gap(3).items_center()
-      .child(button(t, 'web', 'GitHub ↗', cx => cx.open_url(pr.url)))
-      .child(button(t, 'conversation', 'Conversation', cx => this.open(pr, cx, 'conversation')));
+  // The one thing between this PR and merge, most blocking first. A reason with a view opens it.
+  reason(pr) {
+    if (pr.merged) return { text: `merged into ${pr.target}` };
+    if (pr.unresolved) return { text: `${pr.unresolved} unresolved`, view: "unresolved" };
+    if (pr.failed) return { text: "CI failing" };
+    if (pr.changesRequested) return { text: "Changes requested", view: "threads" };
+    if (unread(pr)) return { text: "New feedback", view: "threads" };
+    return { text: pr.status };
+  }
+
+  // The row's secondary actions, in the order they matter.
+  actions(pr, agent) {
     const idle = agent?.terminal && agent.status === 'idle';
     const canAssign = !pr.merged && (!agent?.terminal || idle);
-    if (agent?.terminal) actions.child(action('agent', `View ${agent.status} agent`, cx => this.task(pr, 'agent', cx, async () => {
+    const list = [['web', 'GitHub ↗', cx => cx.open_url(pr.url)],
+      ['threads', 'Threads', cx => this.open(pr, cx, 'threads')]];
+    if (agent?.terminal) list.push(['agent', `View ${agent.status} agent`, cx => this.task(pr, 'agent', cx, async () => {
       const current = await findAgent(pr);
       this.agentMap.set(pr.url, current);
       if (!current) throw new Error('No agent is currently working on this PR.');
       run(agents().some(a => a.address === current.terminal) ? 'agent.focus' : 'terminal.peek', { terminal: current.terminal });
-    })));
-    if (canAssign && pr.failed) actions.child(action('ci', idle ? 'Ask agent to fix CI' : 'Fix CI', cx => this.startRepair(pr, 'ci', cx)));
-    if (canAssign && (pr.activity || pr.unresolved || pr.changesRequested)) actions.child(action('comments', idle ? 'Ask agent to address comments' : 'Address comments', cx => this.startRepair(pr, 'comments', cx)));
-    if (!pr.merged && pr.ready) actions.child(button(t, 'merge', 'Merge…', cx => { this.arm = pr; cx.notify(); }, enabled));
-    const colors = { red: t.ansi1, blue: t.ansi4, green: t.ansi2, purple: t.ansi5, muted: t.muted };
-    const info = h_flex().items_center().flex_wrap().gap(4).child(badge(pr.status, colors[pr.tone]))
-      .child(badge(pr.compass == null ? 'Compass unknown' : pr.compass ? '🧭 Compass reviewed' : '🚫🧭 No Compass review', pr.compass ? t.ansi2 : t.muted));
-    if (unread) info.child(badge('📩 Unread', t.accent));
-    if (pr.unresolved) info.child(badge(`📩 ${pr.unresolved} unresolved`, t.ansi3));
-    return v_flex().id(pr.url).flex_none().gap(4).px(8).py(7).border_b(1).border_color(t.border).cursor_pointer().hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => this.open(pr, cx))
-      .child(div().font_semibold().child(pr.title))
-      .child(div().text_color(t.muted).child(`${pr.repo}#${pr.number}`))
-      .child(div().text_size(11).text_color(t.dim).child(prMeta(pr))).child(info).child(actions)
-      .when(Boolean(agent?.error), e => e.child(div().text_color(t.ansi3).child(`Agent lookup: ${agent.error}`)))
-      .when(this.arm === pr || pending === 'confirm', e => e.child(v_flex().gap(3)
-        .child(div().child(`Merge ${pr.repo}#${pr.number} into ${pr.target}?`)).child(div().child(`Expected head: ${pr.head}`))
-        .child(h_flex().child(action('confirm', pending === 'confirm' ? 'Submitting merge…' : 'Confirm merge', cx => {
-          if (this.arm === pr) this.task(pr, 'confirm', cx, async () => {
-            try { this.note = await mergePR(pr); }
-            finally { this.due = 0; this.loadError = 'Refreshing merge state…'; }
-          });
-        })).when(!pending, bar => bar.child(button(t, 'cancel', 'Cancel', cx => { this.arm = null; cx.notify(); }))))));
+    })]);
+    if (canAssign && pr.failed) list.push(['ci', idle ? 'Ask agent to fix CI' : 'Fix CI', cx => this.startRepair(pr, 'ci', cx)]);
+    if (canAssign && (pr.activity || pr.unresolved || pr.changesRequested)) list.push(['comments', idle ? 'Ask agent to address comments' : 'Address comments', cx => this.startRepair(pr, 'comments', cx)]);
+    return list;
   }
 
-  // The list's rows: notes, then the groups. `filter` matches words in the title, repo, number or branch.
-  body(t, filter) {
-    const out = [];
-    if (this.loadError) out.push(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.loadError));
-    if (this.note) out.push(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.note));
+  more(t, pr, items, enabled, pending) {
+    const id = `mine-${ID(pr)}`;
+    return Popover.new(id).open(this.menu === pr.url)
+      .on_open_change((open, cx) => { this.menu = open ? pr.url : null; cx.notify(); })
+      .trigger(div().id(`${id}-more`).flex_none().px(5).rounded(4).text_size(12).text_color(t.muted)
+        .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => cx.stop_propagation()).child("⋯"))
+      .content(v_flex().id(`${id}-menu`).min_w(190).p(4).gap(1).rounded(8).bg(t.popover).border_1().border_color(t.border).shadow_md()
+        .children(items.map(([k, label, click]) => h_flex().id(`${id}-${k}`).h(26).px(8).gap(6).items_center().rounded(5)
+          .text_size(12).text_color(enabled ? t.foreground : t.dim)
+          .when(enabled, e => e.cursor_pointer().hover(s => s.bg(t.hover))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.menu = null; click(cx); }))
+          .when(pending === k, e => e.child(spinner(t)))
+          .child(label))));
+  }
+
+  row(t, pr, sel) {
+    const agent = this.agentMap.get(pr.url);
+    const enabled = !this.loading && !this.busy && !this.loadError;
+    const pending = this.busy?.pr === pr ? this.busy.action : null;
+    const reason = this.reason(pr);
+    const items = this.actions(pr, agent);
+    return v_flex().id(pr.url).flex_none().min_w(0).gap(2).px(8).py(6).rounded(5).cursor_pointer()
+      .when(sel, e => e.bg(t.selected)).hover(s => s.bg(t.hover))
+      .on_click((_e, cx) => this.open(pr, cx))
+      .child(div().w_full().truncate().font_semibold().text_size(12.5).tooltip(pr.title).child(pr.title))
+      .child(div().w_full().truncate().text_size(10.5).text_color(t.dim).child(key(pr)))
+      .child(h_flex().gap(6).items_center().min_w(0)
+        .child(h_flex().flex_none().gap(3).items_center().rounded(4).px(4).text_size(10.5)
+          .text_color(reason.view ? t.blocked : t.muted)
+          .when(Boolean(reason.view), e => e.cursor_pointer().hover(s => s.bg(t.hover))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.open(pr, cx, reason.view); }))
+          .child(reason.text))
+        .child(div().flex_1())
+        .when(items.length > 0, e => e.child(this.more(t, pr, items, enabled, pending))))
+      .when(Boolean(agent?.error), e => e.child(div().text_size(11).text_color(t.ansi3).child(`Agent lookup: ${agent.error}`)));
+  }
+
+  // The rows by what they need: attention, ready, waiting; merged is counted apart.
+  sections(filter) {
     const match = matcher(filter, prFields);
-    const groups = { 'Ready to merge': [], 'Needs attention': [], Waiting: [] }, merged = [];
+    const s = { attention: [], ready: [], waiting: [], merged: [] };
     for (const pr of this.rows.filter(match)) {
-      if (pr.merged) merged.push(pr);
-      else groups[pr.needsAuthor || pr.unresolved ? 'Needs attention' : pr.ready ? 'Ready to merge' : 'Waiting'].push(pr);
+      if (pr.merged) s.merged.push(pr);
+      else if (pr.needsAuthor || pr.unresolved || unread(pr)) s.attention.push(pr);
+      else if (pr.ready) s.ready.push(pr);
+      else s.waiting.push(pr);
     }
-    if (!this.loaded && !this.loadError) out.push(h_flex().items_center().gap(4).px(8).py(6).child(spinner(t)).child('Loading pull requests…'));
-    else if (!this.rows.some(pr => !pr.merged)) out.push(div().px(8).py(6).text_size(12).text_color(t.dim).child('No open pull requests.'));
-    for (const [label, rows] of Object.entries(groups)) if (rows.length) {
-      out.push(div().flex_none().px(8).py(5).bg(t.chrome).text_size(12).font_semibold().child(`${label} · ${rows.length}`));
-      out.push(...rows.map(pr => this.row(t, pr)));
+    return s;
+  }
+
+  // The rows the panel's keyboard walks, in drawing order and without folded ones.
+  list(filter) {
+    const s = this.sections(filter);
+    return [...s.attention, ...s.ready, ...(this.waiting ? s.waiting : []), ...(this.merged ? s.merged : [])];
+  }
+
+  heading(t, label, n, toggle, folded) {
+    return h_flex().id(`mine-head-${label.split(" ")[0].toLowerCase()}`).flex_none().h(22).px(8).gap(4).items_center().rounded(5).bg(t.chrome)
+      .when(Boolean(toggle), e => e.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { toggle(); cx.notify(); }))
+      .when(Boolean(toggle), e => e.child(div().w(8).flex_none().text_size(9).text_color(t.dim).child(folded ? "▸" : "▾")))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(label))
+      .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
+  }
+
+  // The list's rows into `out`, with each drawn row's key in `slots` (aligned), so the panel
+  // can reveal the selected one. `filter` matches the title, repo, number or branch.
+  body(t, filter, sel, out, slots) {
+    const add = (el, k = null) => { slots.push(k); out.push(el); };
+    if (this.loadError) add(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.loadError));
+    if (this.note) add(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.note));
+    const s = this.sections(filter);
+    if (!this.loaded && !this.loadError) add(h_flex().items_center().gap(4).px(8).py(6).child(spinner(t)).child('Loading pull requests…'));
+    else if (!this.rows.some(pr => !pr.merged)) add(div().px(8).py(6).text_size(12).text_color(t.dim).child('No open pull requests.'));
+    for (const [label, rows, folded] of [['Needs attention', s.attention, false], ['Ready to merge', s.ready, false], ['Waiting', s.waiting, !this.waiting]]) {
+      if (!rows.length) continue;
+      add(this.heading(t, label, rows.length, label === 'Waiting' ? () => { this.waiting = !this.waiting; } : null, folded));
+      if (!folded) for (const pr of rows) add(this.row(t, pr, key(pr) === sel), key(pr));
     }
-    out.push(button(t, 'merged', `${this.expanded ? '▾' : '▸'} Recently merged · ${merged.length}`, cx => { this.expanded = !this.expanded; cx.notify(); }));
-    if (this.expanded) out.push(...merged.map(pr => this.row(t, pr)));
+    add(button(t, 'merged', `${this.merged ? '▾' : '▸'} Recently merged · ${s.merged.length}`, cx => { this.merged = !this.merged; cx.notify(); }));
+    if (this.merged) for (const pr of s.merged) add(this.row(t, pr, key(pr) === sel), key(pr));
     return out;
   }
 }
