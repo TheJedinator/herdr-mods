@@ -22,6 +22,7 @@ const ROW = 20;
 const WIDE = 960;
 // The inline editor's own heights, stated so the virtual list can size the slot it takes.
 const EDITOR_BAR = 26, EDITOR_BOX = 72, EDITOR_ACT = 30, EDITOR_MSGS = 94;
+const threadHeight = th => Math.min(240, 40 + th.notes.length * 48);
 // A diff line's keys for matching comments: removed lines live on the old side, the rest on the new.
 const keysOf = (x) => (x.kind === "-" ? [`old:${x.old}`] : x.kind === "+" ? [`new:${x.new}`] : [`new:${x.new}`, `old:${x.old}`]);
 const anchorKey = (a) => (a.kind === "-" ? `old:${a.old}` : `new:${a.new}`);
@@ -994,22 +995,69 @@ export class Review {
         .child(Scrollbar.vertical("rv-guide-list").absolute().inset_0()));
   }
 
+  fileThreads() {
+    if (this.commit || this.scopeLoading || !this.threads.length || this.blocked()) return null;
+    const { rows, threads, open } = this;
+    if (this.threadRows?.rows === rows && this.threadRows.threads === threads && this.threadRows.open === open) return this.threadRows.byRow;
+    const anchors = new Map(), byRow = new Map();
+    for (const th of threads) {
+      if (th.path !== open || th.outdated || th.resolved || th.line == null) continue;
+      const key = `${th.side}:${th.line}`;
+      if (!anchors.has(key)) anchors.set(key, []);
+      anchors.get(key).push(th);
+    }
+    if (anchors.size) rows.forEach((row, i) => {
+      if (row.kind === "@") return;
+      for (const key of keysOf(row)) {
+        const group = anchors.get(key);
+        if (group) byRow.set(i, (byRow.get(i) ?? []).concat(group));
+      }
+    });
+    this.threadRows = { rows, threads, open, byRow: byRow.size ? byRow : null };
+    return this.threadRows.byRow;
+  }
+
+  inlineThread(t, th) {
+    return v_flex().id(`rv-open-${th.id}`).w_full().h(threadHeight(th)).flex_none().pl(32).pr(12).py(6).gap(3)
+      .bg(t.surface).border_l(2).border_color(t.blocked)
+      .child(div().text_size(10.5).text_color(t.blocked).child("Unresolved"))
+      .child(v_flex().id(`rv-notes-${th.id}`).flex_1().min_h(0).overflow_y_scrollbar().gap(4)
+        .children(th.notes.map((note, i) => v_flex().flex_none().gap(2)
+          .child(div().text_size(11).font_semibold().child(note.author))
+          .child(div().text_size(12).child(TextView.markdown(`rv-inline-${th.id}-${i}`, note.body || " ").scrollable(false))))));
+  }
+
+  selectedThreads() {
+    if (!this.sel || this.commit || this.scopeLoading || this.blocked()) return [];
+    const keys = keysOf(this.rows[this.sel.to]);
+    return this.threads.filter(th => th.path === this.open && !th.outdated && keys.includes(`${th.side}:${th.line}`));
+  }
+
   diffList(t, marks) {
     const rows = this.rows, slot = this.sel && this.anchor() ? this.sel.to + 1 : -1;
     const count = rows.length + (slot >= 0 ? 1 : 0);
     let sizes = ROW;
-    if (slot >= 0) {
-      const height = this.editorHeight();
-      if (this.slot?.index !== slot || this.slot.count !== count || this.slot.height !== height) {
-        const heights = Array(count).fill(ROW); heights[slot] = height;
-        this.slot = { index: slot, count, height, heights };
+    const byRow = this.fileThreads();
+    if (slot >= 0 || byRow) {
+      const height = slot >= 0 ? this.editorHeight() : 0;
+      if (this.slot?.index !== slot || this.slot.count !== count || this.slot.height !== height || this.slot.byRow !== byRow) {
+        const heights = Array(count).fill(ROW);
+        if (slot >= 0) heights[slot] = height;
+        if (byRow) for (const [i, group] of byRow) {
+          if (i + 1 !== slot) heights[i + (slot >= 0 && i >= slot ? 1 : 0)] += group.reduce((sum, th) => sum + threadHeight(th), 0);
+        }
+        this.slot = { index: slot, count, height, heights, byRow };
       }
       sizes = this.slot.heights;
     }
     const index = i => slot >= 0 && i > slot ? i - 1 : i;
     return v_virtual_list("rv-diff", count, sizes, i => i === slot ? "editor" : String(index(i)), range => {
       const shown = [];
-      for (let i = range.start; i < range.end; i++) shown.push(i === slot ? div().w_full().h_full().child(this.inlineEditor) : this.row(rows[index(i)], index(i), t, marks));
+      for (let i = range.start; i < range.end; i++) {
+        if (i === slot) { shown.push(div().w_full().h_full().child(this.inlineEditor)); continue; }
+        const n = index(i), row = this.row(rows[n], n, t, marks), group = n + 1 !== slot && byRow?.get(n);
+        shown.push(group ? v_flex().w_full().child(row).children(group.map(th => this.inlineThread(t, th))) : row);
+      }
       return shown;
     }).on_item_click((key, cx) => { if (key !== "editor") this.select(Number(key), this.shift, cx); }).track_scroll(this.diffScroll).size_full();
   }
@@ -1021,7 +1069,7 @@ export class Review {
     const a = this.sel && this.anchor();
     if (!a) return 0;
     const key = anchorKey(a);
-    const n = this.commit ? 0 : this.threads.filter((th) => th.path === this.open && `${th.side}:${th.line}` === key).length
+    const n = this.selectedThreads().length
       + this.drafts.filter((d) => d.anchor.path === this.open && anchorKey(d.anchor) === key).length;
     return 40 + EDITOR_BAR + EDITOR_BOX + EDITOR_ACT + (n ? 8 + EDITOR_MSGS : 0) + (this.lineBlocked() ? 32 : 0);
   }
@@ -1031,7 +1079,7 @@ export class Review {
     const a = this.anchor();
     if (!a) return div();
     const key = anchorKey(a);
-    const here = this.commit ? [] : this.threads.filter((th) => th.path === this.open && `${th.side}:${th.line}` === key);
+    const here = this.selectedThreads();
     const pending = this.commit ? [] : this.drafts.filter((d) => d.anchor.path === this.open && anchorKey(d.anchor) === key);
     const blocked = this.lineBlocked(), canPost = !blocked && !this.busy;
     const editing = this.editing && this.drafts.find(d => d.id === this.editing);

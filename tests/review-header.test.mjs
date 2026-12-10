@@ -26,7 +26,7 @@ const natives = {
     v_flex: element, h_flex: element, TextView: { new: chain, markdown: chain }, Textarea: { new: chain },
     TextareaState: { new: () => ({ on() {}, value: () => '', set_value() {}, focus() {} }) },
     Scrollbar: { vertical: chain, horizontal: chain }, ScrollHandle: { new: chain },
-    v_virtual_list: chain, VirtualListScrollHandle: { new: chain },
+    v_virtual_list: (_id, count, _sizes, _key, render) => element().children(render({start: 0, end: count})), VirtualListScrollHandle: { new: chain },
     Popover: { new: () => { const p = element(); p.trigger = (node) => { p.child(node); return p; }; return p; } },
     Popup: { new: (_id, trigger) => element().child(trigger) },
   },
@@ -150,4 +150,25 @@ test('a narrow pane devotes its width to the diff until a file is requested', ()
   assert.ok(ids(r.render(cx)).has('rv-close-files'));
   r.open = 'app.js'; r.pick('app.js', cx);
   assert.ok(ids(r.render(cx)).has('rv-pick-file'));
+});
+
+test('Files expands current unresolved threads at their actual diff row without selecting it', () => {
+  const r = arrived(review(), {}), t = services.theme();
+  r.open = 'app.js'; r.head = r.refs.head;
+  r.rows = [{kind:'-',old:7}, {kind:'+',new:7}, {kind:' ',old:8,new:9}];
+  const thread = (id, side, line, extra) => ({id, side, line, path:r.open, notes:[{author:'Sam',body:id}], ...extra});
+  r.threads = [thread('removed','old',7), thread('added','new',7), thread('second','new',7),
+    thread('context','old',8), thread('resolved','new',7,{resolved:true}), thread('obsolete','new',7,{outdated:true}),
+    thread('other','new',7,{path:'other.js'}), thread('missing','new',999)];
+  const drawn = () => r.diffList(t, r.marks()).parts.map(row => [...ids(row)].filter(id => id.startsWith('rv-open-')));
+  const expected = [['rv-open-removed'], ['rv-open-added','rv-open-second'], ['rv-open-context']];
+  assert.deepEqual(drawn(), expected);
+  assert.equal(r.sel, null);
+  r.sel = {from:2,to:2};
+  assert.deepEqual(drawn(), [expected[0], expected[1], [], []]);
+  assert.deepEqual(r.selectedThreads().map(th => th.id), ['context']);
+  r.sel = null; r.commit = 'one-commit'; assert.deepEqual(drawn(), [[],[],[]]);
+  r.commit = null; r.head = 'older'; assert.deepEqual(drawn(), [[],[],[]]);
+  r.head = r.refs.head; r.threads = r.threads.map(th => ({...th,resolved:true}));
+  assert.deepEqual(drawn(), [[],[],[]]);
 });
