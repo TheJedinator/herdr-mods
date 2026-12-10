@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
 let serve;
+let failWith = null; // the answer GitHub sends beside, or instead of, data when it refuses part of a query
 // gh api --hostname <host> -f query=… -f name=value … graphql
 globalThis.reviewMineExec = async (_bin, args) => {
   if (args[0] === '--version') return { code: 0, stdout: 'gh version', stderr: '' };
@@ -13,6 +14,7 @@ globalThis.reviewMineExec = async (_bin, args) => {
   }
   const { query, ...values } = vars;
   const response = serve(query, values);
+  if (failWith) { const extra = failWith; failWith = null; return { code: 1, stdout: JSON.stringify({ ...response, ...extra }), stderr: '' }; }
   return { code: 0, stdout: JSON.stringify(response), stderr: '' };
 };
 const hooks = registerHooks({ resolve(name, ctx, next) {
@@ -172,4 +174,21 @@ test('PR state maps checks and reviewers, and offers the branch only while it st
   assert.equal((await prState(repo, 1)).branchRef, null);
   p.headRef = null;
   assert.equal((await prState(repo, 1)).branchRef, null);
+});
+
+// gh exits 1 when GitHub refuses any part of a query: a repository behind an IP allow list,
+// for one. The refused row arrives as null; the rest of the answer is still the list.
+test('a refused pull request is left out of the list and reported, never raised as raw JSON', async () => {
+  serve = authored([null, raw(1)], []);
+  failWith = { errors: [{ type: 'FORBIDDEN', message: 'acme has an IP allow list enabled' }] };
+  const hidden = [];
+  const rows = await loadPRs(null, hidden);
+  assert.deepEqual(rows.map(p => p.number), [1]);
+  assert.deepEqual(hidden, ['acme has an IP allow list enabled']);
+});
+
+test('a query with no data fails with GitHub’s message, not the response body', async () => {
+  serve = () => ({});
+  failWith = { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible' }] };
+  await assert.rejects(loadPRs(null), (err) => err.message === 'Resource not accessible');
 });

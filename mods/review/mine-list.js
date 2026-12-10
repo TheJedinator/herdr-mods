@@ -25,7 +25,7 @@ export class MinePRs {
     this.panel = panel;
     this.rows = []; this.agentMap = new Map(); this.due = 0;
     this.menu = null; // the row whose ⋯ menu is open
-    this.waiting = false; this.merged = false;
+    this.waiting = false; this.merged = false; this.loadNote = null;
     try { this.rows = JSON.parse(localStorage.getItem(SNAPSHOT) ?? "[]"); this.loaded = this.rows.length > 0; } catch { this.rows = []; }
   }
 
@@ -39,9 +39,13 @@ export class MinePRs {
         const raw = await readTextFile(`${appHome()}/review.local.json`);
         const login = raw == null ? null : JSON.parse(raw)?.compass_login;
         if (login != null && typeof login !== 'string') throw new Error('compass_login must be a GitHub login string');
-        const rows = await loadPRs(login);
+        const hidden = [];
+        const rows = await loadPRs(login, hidden);
         const before = this.loaded ? new Map(this.rows.map(pr => [pr.url, pr])) : null;
         this.rows = rows; this.loadError = null; this.loaded = true;
+        // GitHub's own message names the organization or repository it refused; the list says
+        // only that rows were refused, so a workspace name never lands in the personal setup.
+        this.loadNote = hidden.length ? `${hidden.length} pull request(s) hidden: GitHub refused access.` : null;
         localStorage.setItem(SNAPSHOT, JSON.stringify(rows));
         cx.notify();
         this.panel.badge();
@@ -53,7 +57,7 @@ export class MinePRs {
           catch (err) { agentMap.set(pr.url, { error: errorText(err) }); }
         }
         this.agentMap = agentMap;
-      } catch (err) { this.loadError = errorText(err); }
+      } catch (err) { this.loadError = errorText(err); this.loadNote = null; }
       finally { this.loading = false; this.due = Date.now() + POLL; cx.notify(); }
     });
   }
@@ -191,6 +195,7 @@ export class MinePRs {
   body(t, filter, sel, out, slots) {
     const add = (el, k = null) => { slots.push(k); out.push(el); };
     if (this.loadError) add(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.loadError));
+    if (this.loadNote) add(div().px(8).py(4).text_size(12).text_color(t.muted).child(this.loadNote));
     if (this.note) add(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.note));
     const s = this.sections(filter);
     if (!this.loaded && !this.loadError) add(h_flex().items_center().gap(4).px(8).py(6).child(spinner(t)).child('Loading pull requests…'));

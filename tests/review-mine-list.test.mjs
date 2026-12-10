@@ -181,3 +181,16 @@ test('the list draws the last snapshot at once and announces what changed since'
   assert.deepEqual(await after({ activity: '2026-06-01' }), [['New feedback: #4', 'info']]);
   assert.deepEqual(await after({}), []);
 });
+
+// The hidden-row notice states the count only: GitHub's own message names the organization
+// it refused, and that name must not reach the window.
+test('refused rows are counted, and GitHub’s message never reaches the window', async () => {
+  const f = await fixture();
+  services.loadPRs = async (_login, hidden) => {
+    hidden.push('The `acme-internal` organization has an IP allow list enabled');
+    return [f.pr];
+  };
+  f.list.refresh(f.cx); await f.done();
+  assert.ok(f.tree().includes('1 pull request(s) hidden: GitHub refused access.'));
+  assert.ok(!f.tree().some(item => typeof item === 'string' && item.includes('acme-internal')));
+});
