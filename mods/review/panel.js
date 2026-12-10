@@ -6,15 +6,13 @@ import * as host from "./hosting.js";
 import { reviewScope, POLL_MS } from "./config.js";
 import { parse, rewrite, PICKERS, PEOPLE, picked, hasToken, toggle } from "./filters.js";
 import { MinePRs } from "./mine-list.js";
-import { cloneFor, prefetch } from "./clones.js";
-import { prSpace } from "./checkout.js";
+import { prefetch } from "./clones.js";
+import { openCommand } from "./open.js";
 
 const ICONS = "mods/workspace-chrome";
 const CI = (t) => ({ success: t.ansi2, failed: t.ansi1, running: t.working, pending: t.dim });
 const SEEN = "review.seen"; // shared: keys of in-scope PRs already announced
-const SHOW = "review.show"; // shared: { pr, view, at } for an open PR tab to switch to (diff.js reads it)
 const queueKey = (repo) => `review.queue:${repo?.repo ?? "org"}`; // localStorage: the scope's last queue
-const tabName = (r) => `#${r.number} ${r.repo.split("/").pop()}`;
 
 // The focused terminal's folder, on its space's machine.
 function here() {
@@ -163,41 +161,16 @@ export class Panel {
       .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
   }
 
-  // Opens a PR in its own tab (or shows the tab it already has), optionally on its
-  // conversation. The code comes from a local clone of its repo (clones.js), already
-  // fetched when the head hasn't moved; otherwise from GitHub's patches.
-  open(r, cx, view) {
+  open(r, _cx, view) {
     if (!r) return;
-    const tab = spaces().flatMap((s) => s.tabs ?? []).find((t) => t.name === tabName(r));
-    if (tab) {
-      // The open tab can't take new props: ask it for the view through shared state.
-      if (view) setShared(SHOW, { pr: `${r.repo}#${r.number}`, view, at: Date.now() });
-      run("tab.select", { id: tab.id });
-      return;
-    }
-    cx.spawn(async () => {
-      const args = await this.tabArgs(r, view);
-      if (args.space) run("space.select", { id: args.space });
-      run("tab.new", args);
-    });
+    const { url, title, branch, target, author, head, baseSha, updated } = r;
+    setShared("review.openHint", { url, title, branch, target, author, head, baseSha, updated });
+    run(openCommand(url, view === "conversation" ? "threads" : view));
   }
 
-  // tab.new arguments for a PR's tab, with a local clone when one is known, in the PR's
-  // worktree space, else its clone's space, else the current space.
-  async tabArgs(r, view) {
-    const c = (await cloneFor(r.repo).catch(() => null)) ?? (this.repo?.repo === r.repo ? this.repo : null);
-    const space = await prSpace(r, c);
-    return {
-      name: tabName(r), mod: "review", ...(space ? { space: space.id } : {}),
-      props: { review: { host: c?.host ?? this.repo?.host ?? "github.com", repo: r.repo, on: c?.on ?? null, clone: c?.main ?? null,
-        number: r.number, title: r.title, url: r.url, branch: r.branch, target: r.target, author: r.author,
-        head: r.head, baseSha: r.baseSha, updated: r.updated, view } },
-    };
-  }
-
-  // A notification that opens the PR's tab when clicked.
-  async announce(r, title, level) {
-    notify({ title, body: `${r.title}\n${r.repo}#${r.number}`, level, timeout: 12000, action: { name: "tab.new", args: await this.tabArgs(r) } });
+  announce(r, title, level) {
+    const view = /feedback|changes requested/i.test(title) ? (r.unresolved ? "unresolved" : "threads") : "resume";
+    notify({ title, body: `${r.title}\n${r.repo}#${r.number}`, level, timeout: 12000, action: { name: openCommand(r.url, view) } });
   }
 
   // The Dock badge: my PRs that need me (ready, failing, feedback) plus review requests naming me.
