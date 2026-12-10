@@ -11,7 +11,7 @@ import { palette } from "./palette.js";
 import { PALETTE } from "./config.js";
 import { fileTree, reviewCommits } from "./navigation.js";
 import { scratchTree, guidePaths, startGuide, readGuide } from "./guide.js";
-import { noteBody } from "./blocks.js";
+import { viewName, overview as overviewView, conversation as threadsView, openThreads as enterThreads, applyThreads as threadsLoaded } from "./threads.js";
 
 const ROW = 20;
 // A diff line's keys for matching comments: removed lines live on the old side, the rest on the new.
@@ -48,7 +48,10 @@ export class Review {
     this.files = []; this.rows = []; this.open = null; this.sel = null;
     this.threads = []; this.drafts = []; this.reviewing = false;
     this.event = "COMMENT";
-    this.view_ = ["conversation", "threads", "unresolved"].includes(this.r.view) ? "conversation" : "files";
+    this.view_ = viewName(this.r.view); this.threadFilter = "all";
+    this.expandedId = null; this.replyToId = null; this.menuId = null;
+    this.fresh = null; this.order = null; this.baseline = null; this.pendingExpand = false;
+    if (this.r.view === "unresolved") enterThreads(this, true);
     this.folds = new Map(); this.parsed = new Map(); // comment disclosures: open state, parsed bodies
     this.shown = shared("review.show")?.at; // a request from before this tab opened is not for it
     this.full = false;          // whole file instead of hunks
@@ -66,7 +69,7 @@ export class Review {
     this.convComment = TextareaState.new({ placeholder: "Comment on the pull request…", rows: 3 });
     // The last detail drawn at once; loadRequest replaces it. Posting waits for fresh refs.
     try { this.cached = JSON.parse(localStorage.getItem(this.detailKey) ?? "null"); } catch { this.cached = null; }
-    if (this.cached) this.useDetail(this.cached.detail);
+    if (this.cached) threadsLoaded(this, this.cached.detail, cx);
     this.loadCode(cx);
     this.loadRequest(cx, true);
     // A push by the author shows Update; checks and a running guide refresh themselves.
@@ -127,11 +130,9 @@ export class Review {
     return { head, base: baseSha, start: baseSha, baseRef: target };
   }
 
-  useDetail(d) {
-    this.detail = d;
-    this.threads = d.threads.filter((t) => t.inline);
-    this.general = d.threads.filter((t) => t.general);
-  }
+  // The thread views (threads.js): the header enters one by name.
+  openThreads(unresolved, cx) { enterThreads(this, unresolved, cx); }
+  applyThreads(detail, cx, opts) { threadsLoaded(this, detail, cx, opts); }
 
   // The head/base being reviewed stay separate from the commit being browsed: the stale-comment
   // guard always compares what's shown with the PR's head on GitHub.
@@ -191,7 +192,7 @@ export class Review {
         ]);
         this.refs = refs; this.pr = st;
         this.findLocal(cx);
-        this.useDetail(d);
+        threadsLoaded(this, d, cx);
         if (!current) localStorage.setItem(this.detailKey, JSON.stringify({ detail: d }));
         this.drafts = shared(this.draftKey) ?? [];
         if (this.drafts.length) this.reviewing = true;
@@ -201,13 +202,20 @@ export class Review {
     });
   }
 
-  // Every minute: new pushes (Update appears), checks and merge state.
+  // Every minute: new pushes (Update appears), checks, merge state, and new activity. Threads
+  // cost a fetch only when GitHub's updatedAt moved, and threads.js queues a reader's fresh
+  // activity instead of moving the list.
   pollRequest(cx) {
     cx.spawn(async (cx) => {
       try {
         const [refs, st] = await Promise.all([host.refs(this.repo, this.r.number), prState(this.repo, this.r.number).catch(() => null)]);
         if (JSON.stringify(st) !== JSON.stringify(this.pr)) { this.pr = st; cx.notify(); }
-        if (this.refs && refs.head !== this.refs.head) this.loadRequest(cx);
+        if (this.refs && refs.head !== this.refs.head) { this.loadRequest(cx); return; }
+        if (!this.detail || !refs.updated || refs.updated === this.detail.updated) return;
+        const d = await host.detail(this.repo, this.r.number);
+        this.requestError = null;
+        threadsLoaded(this, d, cx, { poll: true });
+        localStorage.setItem(this.detailKey, JSON.stringify({ detail: d }));
       } catch { /* offline: try again next minute */ }
     });
   }
@@ -323,7 +331,7 @@ export class Review {
         if (this.commit || sequence !== this.scopeSequence) return;
         const i = this.rows.findIndex((x) => (s.side === "old" ? x.kind !== "+" && x.old === s.line : x.kind !== "-" && x.new === s.line));
         if (i >= 0) {
-          this.sel = { from: i, to: i }; this.replyTo = null; this.editing = null;
+          this.sel = { from: i, to: i }; this.editing = null;
           this.diffScroll.scroll_to_item(i, "center");
           if (fill && s.comment) { this.box.set_value(s.comment); this.fromStop = s; this.box.focus(); }
         } else this.note = `${s.path}:${s.line} isn't in this diff.`;
@@ -341,7 +349,7 @@ export class Review {
     // A range can't cross a hunk header: GitHub only takes lines of one hunk.
     if (this.rows.slice(sel.from, sel.to + 1).some((x) => x.kind === "@")) sel = { from: i, to: i };
     this.sel = sel;
-    this.confirm = null; this.replyTo = null; this.editing = null; this.fromStop = null;
+    this.confirm = null; this.editing = null; this.fromStop = null;
     this.box.focus();
     cx.notify();
   }
@@ -425,7 +433,7 @@ export class Review {
     const body = box.value().trim();
     if (!body || !th) return;
     this.act("Reply", () => host.reply(this.repo, this.r.number, th, body), cx, (cx) => {
-      box.set_value(""); this.replyTo = null; this.loadRequest(cx);
+      box.set_value(""); this.replyTo = null; this.replyToId = null; this.loadRequest(cx);
     });
   }
 
@@ -948,59 +956,16 @@ export class Review {
         .child(Scrollbar.vertical("rv-files").absolute().inset_0()));
   }
 
-  // One conversation card: a thread's notes, then Reply (and Resolve for review threads).
-  card(t, th, i) {
-    const open = this.replyTo === th;
-    return v_flex().id(`rv-cv-${i}`).flex_none().rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
-      .when(th.inline, (e) => e.child(h_flex().id(`rv-cv-loc-${i}`).px(10).py(5).gap(8).items_center().bg(t.raised).text_size(11).cursor_pointer()
-        .on_click((_e, cx) => th.line && this.goTo({ path: th.path, line: th.line, side: th.side }, false, cx))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${th.path}${th.line ? `:${th.line}` : ""}`))
-        .when(th.outdated, (e) => e.child(div().text_color(t.dim).child("outdated")))
-        .child(div().text_color(th.resolved ? t.ansi2 : t.blocked).child(th.resolved ? "resolved" : "unresolved"))))
-      .children(th.notes.map((n, k) => v_flex().px(10).py(8).gap(4).when(k > 0, (e) => e.border_t(1).border_color(t.border))
-        .child(h_flex().gap(8).text_size(11)
-          .child(div().font_semibold().text_color(t.foreground).child(n.author))
-          .child(div().text_color(t.dim).child(ago(n.at))))
-        .child(div().w_full().text_size(12).child(noteBody(t, `rv-cv-n-${i}-${k}`, n.body, this.folds, this.parsed)))))
-      .child(h_flex().px(10).py(5).gap(12).border_t(1).border_color(t.border).text_size(11.5)
-        .child(div().id(`rv-cv-reply-${i}`).text_color(t.accent).cursor_pointer()
-          .on_click((_e, cx) => { this.replyTo = open ? null : th; if (!open) this.convReply.focus(); cx.notify(); })
-          .child(open ? "Cancel" : "Reply"))
-        .when(th.resolvable, (e) => e.child(div().id(`rv-cv-res-${i}`).text_color(t.muted).cursor_pointer()
-          .on_click((_e, cx) => this.resolveThread(th, cx)).child(th.resolved ? "Unresolve" : "Resolve")))
-        .child(div().flex_1())
-        .when(Boolean(th.url), (e) => e.child(div().id(`rv-cv-web-${i}`).text_color(t.muted).cursor_pointer()
-          .hover((s) => s.text_color(t.accent)).on_click((_e, cx) => cx.open_url(th.url)).child("GitHub ↗"))))
-      .when(open, (e) => e.child(v_flex().p(8).gap(6).border_t(1).border_color(t.border)
-        .child(div().id("rv-cv-reply-box").rounded(6).border_1().border_color(t.accent).p(6).cursor_text()
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Textarea.new(this.convReply).w_full().text_size(12).text_color(t.foreground)))
-        .child(h_flex().justify_end().child(this.button(t, "rv-cv-send", this.busy === "Reply" ? "Sending…" : "Reply",
-          (cx) => this.replyThread(th, this.convReply, cx), { primary: true, disabled: Boolean(this.busy) })))));
-  }
-
-  // The description, then every comment and review thread, oldest first, and a comment box.
-  conversation(t) {
-    const d = this.detail;
-    const all = d ? d.threads : [];
-    return div().id("rv-conv").flex_1().min_h(0).overflow_y_scrollbar()
-      .child(v_flex().max_w(900).p(16).gap(12)
-        .child(div().text_size(10.5).text_color(t.dim).child("DESCRIPTION"))
-        .child(div().w_full().text_size(12.5).child(d ? TextView.markdown(`rv-desc-${this.r.number}`, d.description || "_No description._").scrollable(false) : "Loading…"))
-        .child(div().pt(8).text_size(10.5).text_color(t.dim).child(`CONVERSATION · ${all.length}`))
-        .children(all.map((th, i) => this.card(t, th, i)))
-        .child(v_flex().gap(6).pt(6)
-          .child(div().id("rv-cv-comment").rounded(6).border_1().border_color(t.border).p(6).cursor_text()
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .child(Textarea.new(this.convComment).w_full().text_size(12).text_color(t.foreground)))
-          .child(h_flex().justify_end().child(this.button(t, "rv-cv-post", this.busy === "Comment" ? "Posting…" : "Comment",
-            (cx) => this.generalComment(cx), { disabled: Boolean(this.busy) })))));
-  }
 
   render() {
     const t = theme(), r = this.r, marks = this.marks();
     const show = shared("review.show");
-    if (show && show.pr === r.url?.toLowerCase() && show.at !== this.shown) { this.shown = show.at; this.view_ = ["threads", "unresolved"].includes(show.view) ? "conversation" : show.view; }
+    if (show && show.at !== this.shown && show.pr === r.url?.toLowerCase()) {
+      this.shown = show.at;
+      if (show.view === "unresolved") enterThreads(this, true);
+      else if (show.view === "threads") enterThreads(this, false);
+      else { this.view_ = viewName(show.view); this.menuId = null; }
+    }
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const draftFiles = new Map();
     for (const d of this.drafts) draftFiles.set(d.anchor.path, (draftFiles.get(d.anchor.path) ?? 0) + 1);
@@ -1022,10 +987,11 @@ export class Review {
       .when(Boolean(r.url), (e) => e.child(this.button(t, "rv-web", "Open ↗", () => this.openUrl())));
 
     const tabs = h_flex().h(36).flex_none().px(12).gap(10).items_center().border_b(1).border_color(t.border).text_size(11.5)
-      .children([["files", `Files ${this.files.length || ""}`], ["conversation", `Conversation ${this.detail ? this.detail.threads.length : ""}${unresolved ? ` · ◆${unresolved}` : ""}`]]
+      .children([["overview", "Overview"], ["files", `Files ${this.files.length || ""}`],
+        ["threads", `Threads ${this.detail ? this.detail.threads.length : ""}${unresolved ? ` · ◆${unresolved}` : ""}`]]
         .map(([k, label]) => div().id(`rv-view-${k}`).px(8).py(4).rounded(5).cursor_pointer()
           .when(this.view_ === k, (e) => e.bg(t.selected).text_color(t.foreground)).when(this.view_ !== k, (e) => e.text_color(t.muted).hover((s) => s.bg(t.hover)))
-          .on_click((_e, cx) => { this.view_ = k; cx.notify(); }).child(label.trim())))
+          .on_click((_e, cx) => { this.view_ = k; this.menuId = null; cx.notify(); }).child(label.trim())))
       .when(this.view_ === "files", (e) => e.child(this.commitPicker(t))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(this.scopeLoading || this.loading ? "Loading diff…" : this.commit
           ? "Single-commit diff · All commits for inline comments" : "")));
@@ -1051,7 +1017,8 @@ export class Review {
         .child(Scrollbar.vertical("rv-diff").viewport_from_layout().absolute().inset_0()))
       .child(this.composer(t));
 
-    const body = this.view_ === "conversation" ? this.conversation(t)
+    const body = this.view_ === "threads" ? threadsView(this, t)
+      : this.view_ === "overview" ? overviewView(this, t)
       : h_flex().flex_1().min_h(0).items_start().child(this.fileList(t, draftFiles, threadFiles)).child(diff);
 
     return v_flex().id("review").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
@@ -1061,7 +1028,7 @@ export class Review {
         this.tab ??= focused()?.tab ?? null;
         if (e.key === "escape" && this.menu) { this.menu = false; cx.stop_propagation(); cx.notify(); }
         else if (e.key === "escape" && (this.sel || this.confirm || this.replyTo || this.editing)) {
-          this.sel = null; this.confirm = null; this.replyTo = null; this.editing = null;
+          this.sel = null; this.confirm = null; this.replyTo = null; this.replyToId = null; this.editing = null;
           this.view.handle.focus(); cx.stop_propagation(); cx.notify();
         }
       })
