@@ -82,10 +82,11 @@ export class Review {
   }
 
   get repo() { return { host: this.r.host, repo: this.r.repo, on: this.r.on }; }
-  get draftKey() { return `review.drafts.${this.r.repo}#${this.r.number}`; }
-  get stopsKey() { return `review.guide.${this.r.repo}#${this.r.number}.${(this.head ?? "").slice(0, 12)}`; }
+  get storageId() { return `${this.r.host === "github.com" ? "" : this.r.host + "/"}${this.r.repo}#${this.r.number}`; }
+  get draftKey() { return `review.drafts.${this.storageId}`; }
+  get stopsKey() { return `review.guide.${this.storageId}.${(this.head ?? "").slice(0, 12)}`; }
   // shortcut: one entry per PR ever opened, never pruned; prune by age if localStorage grows.
-  get detailKey() { return `review.detail:${this.r.repo}#${this.r.number}`; }
+  get detailKey() { return `review.detail:${this.storageId}`; }
   git(args) { return git(this.r.clone, [...READ, ...args], this.r.on); }
 
   // ---- loading ----

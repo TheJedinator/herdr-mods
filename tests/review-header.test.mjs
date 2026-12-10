@@ -73,6 +73,13 @@ test('a request lands on Overview, Files or Threads; legacy conversation is Thre
   }
 });
 
+test('existing github.com drafts keep their key; enterprise PRs with the same number stay separate', () => {
+  const original = review(), enterprise = review({host: 'other.ghe.com'});
+  assert.equal(original.draftKey, 'review.drafts.o/r#4');
+  assert.notEqual(original.draftKey, enterprise.draftKey);
+  assert.notEqual(original.detailKey, enterprise.detailKey);
+});
+
 test('the header is two rows: identity then tabs, with the tools behind ⋯', () => {
   const r = arrived(review(), { reviewers: [{ login: 'bo', state: 'REQUESTED' }] });
   const root = r.render(cx);
