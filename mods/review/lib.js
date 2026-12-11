@@ -65,9 +65,11 @@ export async function repoAt(folder, on) {
 // couldn't start moves on to the next folder: one that ran and failed is the answer, so an
 // API error is never hidden. Once a folder's program has started, it is the only one tried:
 // a call that throws then (a timeout, a lost connection) is final, so a write is never sent
-// twice. A `write` finds the program with a harmless --version first.
+// twice. A `write` finds the program with a harmless --version first. `partial` returns
+// stdout on a failed exit when it said anything, for callers that read a partial answer
+// (gh exits 1 on any GraphQL error, even when the rest of the query succeeded).
 const started = new Map(); // `${on}:${name}` -> the binary that ran
-export async function cli(name, args, { write = false, ...opts } = {}) {
+export async function cli(name, args, { write = false, partial = false, ...opts } = {}) {
   const key = `${opts.on ?? ""}:${name}`;
   if (write && !started.has(key)) await cli(name, ["--version"], { on: opts.on ?? null });
   let last;
@@ -77,6 +79,7 @@ export async function cli(name, args, { write = false, ...opts } = {}) {
     if (r.code === 127) { last = new Error(`${name} not found`); continue; }
     started.set(key, bin);
     if (r.code !== 0) {
+      if (partial && (r.stdout ?? "").trim()) return r.stdout;
       const text = [...new Set([r.stdout, r.stderr].map((s) => (s ?? "").trim()).filter(Boolean))].join(" ").slice(0, 500);
       throw new Error(text || `${name} exited ${r.code}`);
     }

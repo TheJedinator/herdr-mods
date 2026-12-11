@@ -1,7 +1,7 @@
 import { graphql as gql } from "./hosting.js";
 
 // My authored PRs across repos, on github.com through the local gh.
-const graphql = (query, vars) => gql(null, query, vars);
+const graphql = (query, vars, hidden) => gql(null, query, vars, hidden);
 
 const PAGE = "pageInfo { hasNextPage endCursor }";
 const STATUS = `id state headRefOid baseRefName isDraft isInMergeQueue isMergeQueueEnabled mergeable mergeStateStatus reviewDecision
@@ -42,11 +42,11 @@ const feedbackSelection = connection("comments", comments) + connection("reviews
 // Most PRs fit in the inline page. Follow overflow cursors on their own parent node, never the PR list's cursor.
 async function all(parent, type, field, fields) {
   let page = parent[field];
-  const nodes = page.nodes;
+  const nodes = (page.nodes ?? []).filter(Boolean);
   while (page.pageInfo.hasNextPage) {
     const query = `query More($id: ID!, $after: String!) { node(id: $id) { ... on ${type} { ${connection(field, fields, "first: 100, after: $after")} } } }`;
     page = (await graphql(query, { id: parent.id, after: page.pageInfo.endCursor })).node[field];
-    nodes.push(...page.nodes);
+    nodes.push(...(page.nodes ?? []).filter(Boolean));
   }
   return nodes;
 }
@@ -79,20 +79,20 @@ const OPEN = connection("pullRequests", FIELDS, "states: [OPEN], orderBy: { fiel
 
 // Open PRs, then PRs merged in the last seven days.
 // -> [{ url, repo, number, title, head, branch, headRepo, target, merged, updated, status…, compass, unresolved, activity }]
-export async function loadPRs(compassLogin) {
+export async function loadPRs(compassLogin, hidden = []) {
   const login = compassLogin?.trim().toLowerCase() || null;
   const since = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
   const merged = `is:pr author:@me is:merged merged:>=${since} sort:updated-desc`;
   const nodes = [];
   // shortcut: the 20 most recently updated merged PRs only; page the search if a week ever holds more.
   let data = await graphql(`query Mine($after: String, $merged: String!) { viewer { ${OPEN} }
-    merged: search(query: $merged, type: ISSUE, first: 20) { nodes { ... on PullRequest { ${FIELDS} } } } }`, { merged });
-  const mergedNodes = data.merged.nodes.filter(p => p?.state === "MERGED");
+    merged: search(query: $merged, type: ISSUE, first: 20) { nodes { ... on PullRequest { ${FIELDS} } } } }`, { merged }, hidden);
+  const mergedNodes = (data.merged?.nodes ?? []).filter(p => p?.state === "MERGED");
   for (;;) {
     const page = data.viewer.pullRequests;
-    nodes.push(...page.nodes);
+    nodes.push(...(page.nodes ?? []).filter(Boolean));
     if (!page.pageInfo.hasNextPage) break;
-    data = await graphql(`query More($after: String) { viewer { ${OPEN} } }`, { after: page.pageInfo.endCursor });
+    data = await graphql(`query More($after: String) { viewer { ${OPEN} } }`, { after: page.pageInfo.endCursor }, hidden);
   }
   const rows = new Map();
   for (const p of [...nodes, ...mergedNodes]) if (!rows.has(p.url)) {
@@ -154,7 +154,8 @@ export async function prState(repo, n) {
       checks: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename
         ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { databaseId } } }
         ... on StatusContext { context state targetUrl } } } } } } } } } }`, { owner, name, n });
-  const p = d.repository.pullRequest;
+  const p = d.repository?.pullRequest;
+  if (!p) throw new Error(`GitHub did not return ${repo.repo}#${n}.`);
   const reviewers = new Map();
   for (const r of p.latestReviews.nodes) if (r.author && r.state !== "PENDING") reviewers.set(r.author.login, r.state);
   for (const { requestedReviewer: x } of p.requested.nodes) {

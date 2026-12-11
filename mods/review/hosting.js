@@ -3,15 +3,24 @@ import { searchQuery } from "./filters.js";
 
 // Every GitHub call, through the signed-in gh CLI. A repo is { host, repo: "owner/name", on }.
 
-const gh = (repo, args, write = false) => cli("gh", args, { on: repo?.on ?? null, write });
-const ghApi = (repo, path, args = [], write = false) => gh(repo, ["api", "--hostname", repo?.host ?? "github.com", ...args, path], write);
+const gh = (repo, args, write = false, partial = false) => cli("gh", args, { on: repo?.on ?? null, write, partial });
+const ghApi = (repo, path, args = [], write = false, partial = false) => gh(repo, ["api", "--hostname", repo?.host ?? "github.com", ...args, path], write, partial);
 const ghR = (repo) => ["-R", `${repo.host}/${repo.repo}`];
 
-export async function graphql(repo, query, vars = {}) {
+// A GitHub error names what it blocked. It arrives beside usable data when only part of a
+// query was refused (a repo behind an IP allow list) and gh then exits non-zero, so the
+// raw answer must never become the error text. `hidden` collects those messages.
+export async function graphql(repo, query, vars = {}, hidden = null) {
   const args = ["-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
-  const out = JSON.parse(await ghApi(repo, "graphql", args, /^\s*mutation\b/.test(query)));
-  if (out.errors?.length) throw new Error(out.errors.map((e) => e.message).join("; "));
+  const raw = await ghApi(repo, "graphql", args, /^\s*mutation\b/.test(query), true);
+  let out;
+  try { out = JSON.parse(raw); } catch { throw new Error(raw.trim().slice(0, 500) || "gh returned no JSON"); }
+  const errors = out.errors ?? [];
+  const messages = errors.map((e) => e.message);
+  if (!out.data) throw new Error(messages.join("; ") || "GitHub returned no data");
+  if (/^\s*mutation\b/.test(query) && messages.length) throw new Error(messages.join("; "));
+  hidden?.push(...messages);
   return out.data;
 }
 
@@ -107,13 +116,13 @@ const PR = `query($owner: String!, $name: String!, $n: Int!) { repository(owner:
 const MORE = (field, nodes) => `query($id: ID!, $after: String) { node(id: $id) {
   ... on PullRequest { ${field}(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${nodes} } } } } }`;
 
-// Every item of a connection, from its first page on.
+// Every item of a connection, from its first page on. A refused item arrives as null.
 async function every(repo, prId, field, nodes, page) {
-  const out = [...page.nodes];
+  const out = (page.nodes ?? []).filter(Boolean);
   while (page.pageInfo.hasNextPage) {
     const d = await graphql(repo, MORE(field, nodes), { id: prId, after: page.pageInfo.endCursor });
     page = d.node[field];
-    out.push(...page.nodes);
+    out.push(...(page.nodes ?? []).filter(Boolean));
   }
   return out;
 }
@@ -121,7 +130,8 @@ async function every(repo, prId, field, nodes, page) {
 async function conversation(repo, n) {
   const [owner, name] = repo.repo.split("/");
   const d = await graphql(repo, PR, { owner, name, n });
-  const pr = d.repository.pullRequest;
+  const pr = d.repository?.pullRequest;
+  if (!pr) throw new Error(`GitHub did not return ${repo.repo}#${n}.`);
   const [comments, reviews] = await Promise.all([
     every(repo, pr.id, "comments", "id body createdAt lastEditedAt url author { login }", pr.comments),
     every(repo, pr.id, "reviews", "id state body submittedAt lastEditedAt url author { login }", pr.reviews),
@@ -133,10 +143,10 @@ const at = (created, edited) => Date.parse(created ?? edited ?? 0);
 
 // A thread's notes, following the replies' pages: the first 100 are not the whole thread.
 async function threadNotes(repo, id, page) {
-  const nodes = [...page.nodes];
+  const nodes = (page.nodes ?? []).filter(Boolean);
   while (page.pageInfo.hasNextPage) {
     page = (await graphql(repo, REPLIES, { id, after: page.pageInfo.endCursor })).node.comments;
-    nodes.push(...page.nodes);
+    nodes.push(...(page.nodes ?? []).filter(Boolean));
   }
   return nodes.map((c) => ({
     author: c.author?.login ?? "ghost", body: c.body ?? "", at: at(c.createdAt, c.lastEditedAt),
@@ -150,7 +160,7 @@ async function reviewThreads(repo, n) {
   for (let after = null; ;) {
     const d = await graphql(repo, THREADS, { owner, name, n, ...(after ? { after } : {}) });
     const page = d.repository.pullRequest.reviewThreads;
-    out.push(...page.nodes);
+    out.push(...(page.nodes ?? []).filter(Boolean));
     if (!page.pageInfo.hasNextPage) break;
     after = page.pageInfo.endCursor;
   }
