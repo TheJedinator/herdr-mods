@@ -554,5 +554,5 @@
     "light": "warm-burnout-light"
   },
   "window_blur": true,
-  "terminal_opacity": 0
+  "terminal_opacity": 1
 }

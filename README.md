@@ -25,7 +25,7 @@ Run the installer again to update. Use `HERDR_APP_HOME` and `HERDR_BIN_DIR` to t
 | [Power Tools fork](https://github.com/TheJedinator/herdr-powertools) | Nineteen mods. The non-editor runtime files match `ad55118165d36bd73de08553422ec0b6d24aae57`; `file-editor` comes from `834d9e4331ee45ab4d53ad7a82d91773ce448208`, with 15-point text in both previews. Using the editor revision for every mod would also change agent usage, settings and tab/sidebar behaviour. |
 | Local machine | Projects, org and team filters, agent credentials, Spotify account, checkout contents, private work mods and `factories.json`. Restore those separately. |
 
-The active layout uses transparent Warm Burnout Dark or Warm Burnout Light. Spotify Mini sizes its own block: 32 pixels when idle and 320 when it has a track. Keep that behaviour rather than copying a moment of playback from generated layout state.
+The active layout uses transparent Warm Burnout Dark or Warm Burnout Light, with opaque terminals so text keeps its contrast on `#1a1510`. Spotify Mini sizes its own block: 32 pixels when idle and 320 when it has a track. Keep that behaviour rather than copying a moment of playback from generated layout state.
 
 Not part of the active layout: the separately installed package-manager dialog (`pkg`), the superseded `my-prs` mod (its active replacement is `review`), and the private `cloud-agents`, `cloud-agents-menu` and `product-factory` integration. Do not copy installed/generated metadata, per-mod storage, backups, sockets, tab history or `shared.json` to reproduce the layout. They can contain private paths, repos and review drafts.
 
