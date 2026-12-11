@@ -19,7 +19,7 @@
     "border": "#392f25",
     "input": "#7e7060",
     "muted": "#b4a89c",
-    "dim": "#a09384",
+    "dim": "#ada69c",
     "accent": "#ff8f40",
     "accent_foreground": "#1a1510",
     "solid": "#ff8f40",
@@ -27,7 +27,7 @@
     "ring": "#f5c56e",
     "working": "#ffb454",
     "blocked": "#f49090",
-    "done": "#90aec0",
+    "done": "#b4bc78",
     "frame": "#1a1510d9"
   }
 }
