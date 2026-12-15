@@ -48,7 +48,6 @@ export class MinePRs {
         this.loadNote = hidden.length ? `${hidden.length} pull request(s) hidden: GitHub refused access.` : null;
         localStorage.setItem(SNAPSHOT, JSON.stringify(rows));
         cx.notify();
-        this.panel.badge();
         if (before) await this.announce(before, rows);
         prefetch(rows.filter(pr => !pr.merged)).catch(() => {});
         const agentMap = new Map();

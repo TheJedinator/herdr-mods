@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, ScrollHandle, Popover } from "gpui-base";
-import { focused, spaces, panes, theme, run, shared, setShared, notify, setBadge, window, checking } from "herdr";
+import { focused, spaces, panes, theme, run, shared, setShared, notify, window, checking } from "herdr";
 import { repoAt, msg, prMeta, matcher, prFields } from "./lib.js";
 import * as host from "./hosting.js";
 import { reviewScope, POLL_MS } from "./config.js";
@@ -148,7 +148,6 @@ export class Panel {
         if (!quals.length) {
           localStorage.setItem(queueKey(repo), JSON.stringify(rows));
           prefetch(rows.slice(0, 20)).catch(() => {});
-          this.badge();
         }
       } catch (e) { if (seq === this.seq) this.error = msg(e); }
       finally { if (seq === this.seq) { this.loading = false; cx.notify(); } }
@@ -163,8 +162,6 @@ export class Panel {
         const scope = await reviewScope();
         if (!scope.org) return;
         const all = await host.queue(null, scope);
-        this.youCount = all.filter((r) => r.why === "you").length;
-        this.badge();
         const seen = shared(SEEN);
         const keys = all.map((r) => `${r.repo}#${r.number}`);
         if (Array.isArray(seen)) {
@@ -222,14 +219,6 @@ export class Panel {
   announce(r, title, level) {
     const view = /feedback|changes requested/i.test(title) ? (r.unresolved ? "unresolved" : "threads") : "resume";
     notify({ title, body: `${r.title}\n${r.repo}#${r.number}`, level, timeout: 12000, action: { name: openCommand(r.url, view) } });
-  }
-
-  // The Dock badge: my PRs that need me (ready, failing, feedback) plus review requests naming me.
-  badge() {
-    const mine = this.mine.rows.filter((pr) => !pr.merged && (pr.ready || pr.needsAuthor || pr.unresolved)).length;
-    const n = mine + (this.youCount ?? this.rows.filter((r) => r.why === "you").length);
-    const text = n ? String(n) : null;
-    if (text !== this.badgeText) { this.badgeText = text; setBadge(text); }
   }
 
   // The selected row, for Enter and the keyboard's reveal.
