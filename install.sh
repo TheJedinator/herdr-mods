@@ -10,7 +10,7 @@
 # HERDR_APP_HOME (default ~/.config/herdr-app) and HERDR_BIN_DIR (default ~/.local/bin)
 # choose the targets. Existing files that change are copied under
 # $HERDR_APP_HOME/backups/herdr-mods-<timestamp>/, outside Herdr's watched mod folders.
-BASE_SHA=ad55118165d36bd73de08553422ec0b6d24aae57
+BASE_SHA=a850cf7247abf001fe79de3e5dfad3f3bebd7fcd
 EDITOR_SHA=834d9e4331ee45ab4d53ad7a82d91773ce448208
 POWERTOOLS_URL=https://github.com/TheJedinator/herdr-powertools.git
 
