@@ -6,6 +6,7 @@
 #   ./install.sh --programs                 also merge the permissive agent commands
 #   ./install.sh --power-tools PATH         use an offline checkout or bare Git store
 #                                           (both pinned SHAs must be present)
+#   ./install.sh --no-browser               skip the herdr-web-browser plugin install
 #
 # HERDR_APP_HOME (default ~/.config/herdr-app) and HERDR_BIN_DIR (default ~/.local/bin)
 # choose the targets. Existing files that change are copied under
@@ -13,6 +14,7 @@
 BASE_SHA=701ae4dee9ce77b16dc1e5bd4b8b31784f5ac1bf
 EDITOR_SHA=834d9e4331ee45ab4d53ad7a82d91773ce448208
 POWERTOOLS_URL=https://github.com/TheJedinator/herdr-powertools.git
+BROWSER_URL=https://github.com/MattJColes/herdr-web-browser.git
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 app_home=${HERDR_APP_HOME:-"$HOME/.config/herdr-app"}
@@ -21,18 +23,22 @@ check_only=
 assume_yes=
 programs=
 power_tools=
+skip_browser=
+browser_dir=${HERDR_WEB_BROWSER_DIR:-"$HOME/projects/herdr-web-browser"}
 usage() {
     cat <<'EOF'
-Usage: ./install.sh [--check] [--yes] [--programs] [--power-tools PATH]
+Usage: ./install.sh [--check] [--yes] [--programs] [--power-tools PATH] [--no-browser]
 
   --check              report what would change; write nothing
   --yes                install without asking (required for non-interactive use)
   --programs           merge programs.json (agent commands that skip approvals)
   --power-tools PATH   offline Git checkout or bare store containing both pinned SHAs
+  --no-browser         skip cloning, building and installing herdr-web-browser
 
 Environment:
-  HERDR_APP_HOME       Herdr home (default ~/.config/herdr-app)
-  HERDR_BIN_DIR        launcher directory (default ~/.local/bin)
+  HERDR_APP_HOME        Herdr home (default ~/.config/herdr-app)
+  HERDR_BIN_DIR         launcher directory (default ~/.local/bin)
+  HERDR_WEB_BROWSER_DIR herdr-web-browser checkout (default ~/projects/herdr-web-browser)
 EOF
 }
 
@@ -41,6 +47,7 @@ while [ $# -gt 0 ]; do
         --check) check_only=1 ;;
         --yes|-y) assume_yes=1 ;;
         --programs) programs=1 ;;
+        --no-browser) skip_browser=1 ;;
         --power-tools)
             [ $# -ge 2 ] || { echo 'error: --power-tools needs a path' >&2; exit 2; }
             power_tools=$2
@@ -114,8 +121,17 @@ set -- "$helper" --repo "$here" --app-home "$app_home" --bin-dir "$bin_dir" \
 [ -z "$programs" ] || set -- "$@" --programs
 
 if [ -n "$check_only" ]; then
-    python3 "$@"
-    exit $?
+    python3 "$@" || exit $?
+    if [ -z "$skip_browser" ]; then
+        if command -v herdr-web-browser >/dev/null 2>&1; then
+            say "would update herdr-web-browser desktop mods"
+        elif [ -d "$browser_dir/.git" ]; then
+            say "would build $browser_dir and install herdr-web-browser"
+        else
+            say "would clone herdr-web-browser into $browser_dir and install it"
+        fi
+    fi
+    exit 0
 fi
 
 say "This installs the profile's mods, layouts, themes and launchers into:"
@@ -134,6 +150,31 @@ if [ -z "$assume_yes" ]; then
 fi
 
 python3 "$@" || exit $?
+
+if [ -z "$skip_browser" ]; then
+    if command -v herdr-web-browser >/dev/null 2>&1; then
+        say "Updating herdr-web-browser desktop mods"
+        HERDR_APP_HOME="$app_home" herdr-web-browser install-desktop \
+            || die "herdr-web-browser install-desktop failed"
+    else
+        if [ ! -d "$browser_dir/.git" ]; then
+            if [ -e "$browser_dir" ]; then
+                die "$browser_dir exists but is not a herdr-web-browser checkout"
+            fi
+            mkdir -p "$(dirname "$browser_dir")" || die "cannot create $(dirname "$browser_dir")"
+            say "Cloning herdr-web-browser into $browser_dir"
+            git clone --depth=1 "$BROWSER_URL" "$browser_dir" || die "could not clone herdr-web-browser"
+        fi
+        command -v cargo >/dev/null 2>&1 || die "cargo is required to build herdr-web-browser (set up Rust, then re-run)"
+        say "Building herdr-web-browser"
+        (cd "$browser_dir" && cargo build --release) || die "could not build herdr-web-browser"
+        "$browser_dir/target/release/herdr-web-browser" install-cli \
+            || die "herdr-web-browser install-cli failed"
+        herdr-web-browser install-browser || die "herdr-web-browser install-browser failed"
+        HERDR_APP_HOME="$app_home" herdr-web-browser install-desktop \
+            || die "herdr-web-browser install-desktop failed"
+    fi
+fi
 
 case ":$PATH:" in
     *":$bin_dir:"*) ;;

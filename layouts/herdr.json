@@ -480,6 +480,10 @@
       ]
     }
   ],
+  "link_handlers": [
+    "editor-links",
+    "web-links"
+  ],
   "theme": {
     "light": "warm-burnout-light",
     "dark": "warm-burnout-dark-transparent"
