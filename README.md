@@ -39,7 +39,7 @@ In **Files**, select a line or Shift-click a range. **Add to review** saves a dr
 
 ## Machine-local configuration
 
-- `projects.json` provides `root` and `default_agent`; the shipped default agent is `omp`. Choose an installed program in Agent settings. `projects.local.json` optionally adds a `branch_prefix` and per-checkout `projects` entries such as `{"path":"~/projects/example","setup":"./bin/setup-worktree"}`. Without it there is no per-project setup command.
+- `projects.json` provides `root` and `default_agent`; the shipped default agent is `yukon`. Choose an installed program in Agent settings. `projects.local.json` optionally adds a `branch_prefix` and per-checkout `projects` entries such as `{"path":"~/projects/example","setup":"./bin/setup-worktree"}`. Without it there is no per-project setup command.
 - Existing Git hooks still run when Git creates a worktree. This installer does not change global Git configuration. If a project uses `.worktreeinclude` to copy ignored local files to new worktrees, restore its `post-checkout` hook separately; Herdr itself does not implement it.
 - `review.local.json` optionally sets `org`, `teams` and `compass_login`. Without an org the review queue uses the current GitHub checkout. Restore this file locally for an organization-wide queue. `gh` authentication is separate.
 - `bin/herdr-work-mods /path/to/trusted/integration` installs optional private mods from a checkout you provide. Without them the personal `herdr` layout omits their blocks; the active `powertools` layout does not depend on them. Keep any `factories.json` local.

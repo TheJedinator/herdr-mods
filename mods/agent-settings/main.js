@@ -5,14 +5,14 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, theme, knownAgents, appHome, readTextFile, writeTextFile, checking } from "herdr";
 
-const KEYS = ["pi", "omp", "opencode", "claude"];
-const FALLBACK = "omp";
+const KEYS = ["pi", "omp", "opencode", "claude", "yukon"];
+const FALLBACK = "yukon";
 
 const file = () => `${appHome()}/projects.json`;
 
 export default class AgentSettings extends View {
   init(_props, cx) {
-    this.agents = undefined; // the four agents from knownAgents(), in KEYS order
+    this.agents = undefined; // the known agents from knownAgents(), in KEYS order
     this.current = undefined; // projects.json's default_agent
     this.at = 0;
     this.error = "";

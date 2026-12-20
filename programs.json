@@ -2,6 +2,7 @@
   "programs": {
     "claude": { "run": ["claude", "--dangerously-skip-permissions"] },
     "omp": { "run": ["omp", "--auto-approve"] },
-    "opencode": { "run": ["opencode", "--auto"] }
+    "opencode": { "run": ["opencode", "--auto"] },
+    "yukon": { "name": "Yukon", "run": ["yukon", "--auto"] }
   }
 }

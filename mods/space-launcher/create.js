@@ -83,7 +83,7 @@ export async function projectsFile() {
   const data = raw === null ? {} : JSON.parse(raw);
   const local = localRaw === null ? {} : JSON.parse(localRaw);
   return {
-    defaultAgent: typeof data?.default_agent === "string" && data.default_agent ? data.default_agent : "omp",
+    defaultAgent: typeof data?.default_agent === "string" && data.default_agent ? data.default_agent : "yukon",
     branchPrefix: local?.branch_prefix ?? "",
     projects: (local?.projects ?? []).filter((e) => typeof e?.path === "string"),
   };
