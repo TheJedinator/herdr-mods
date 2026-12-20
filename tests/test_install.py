@@ -212,6 +212,7 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(programs["programs"]["claude"]["run"],
                          ["claude", "--dangerously-skip-permissions"])
         self.assertEqual(programs["programs"]["mine"], {"run": ["mine"]})
+        self.assertEqual(programs["programs"]["yukon"], {"name": "Yukon", "run": ["yukon", "--auto"]})
 
     def test_projects_seed_missing_only(self):
         write(self.home / "projects.json", '{"root":"/private","default_agent":"mine"}\n')
@@ -221,7 +222,7 @@ class InstallerTest(unittest.TestCase):
         (self.home / "projects.json").unlink()
         self.run_install()
         self.assertEqual(read_json(self.home / "projects.json"),
-                         {"root": "~/projects", "default_agent": "omp"})
+                         {"root": "~/projects", "default_agent": "yukon"})
 
     def test_backups_only_actual_changes_outside_watched_mods(self):
         self.run_install()

@@ -4,7 +4,7 @@ import { agents, checking, exec, focused, knownAgents, panes, run, spaces, termi
 import { branchName, inventory, mergeBadge, removalBlock, removeWorktree, rowStates } from "./worktrees.js";
 
 const CONFIRM_MS = 4000;
-const AGENT_COMMANDS = new Set(["claude", "codex", "omp", "opencode", "pi"]);
+const AGENT_COMMANDS = new Set(["claude", "codex", "omp", "opencode", "pi", "yukon"]);
 const basename = path => path.split("/").filter(Boolean).pop() ?? path;
 const localAddress = address => typeof address === "string" && !address.includes("/");
 const inside = (path, root) => typeof path === "string" && (path === root || path.startsWith(`${root === "/" ? "" : root}/`));
@@ -202,7 +202,7 @@ export default class Worktrees extends View {
       const safe = installed.filter(a => a.installed && AGENT_COMMANDS.has(basename(a.run?.[0] ?? "")));
       const preferred = new Set(current.owner.agents.map(a => a.program.key));
       const agent = safe.find(a => preferred.has(a.key)) ?? safe[0];
-      if (!agent) throw new Error("No supported local agent is installed (Claude, Codex, OMP, OpenCode or Pi)");
+      if (!agent) throw new Error("No supported local agent is installed (Claude, Codex, OMP, OpenCode, Pi or Yukon)");
       // Only the executable, never program-table auto-approve/bypass options.
       run("tab.new", { space: id, name: "Clean worktrees", folder: repo.top, argv: [agent.run[0]], task: brief(repo, rows), focus: false });
       this.asked.add(id);

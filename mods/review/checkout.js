@@ -67,7 +67,7 @@ export async function openSpace({ path, on, clone }, name, cx) {
   if (open) { run("space.select", { id: open.id }); return; }
   const dir = appHome();
   const [raw, localRaw] = await Promise.all([readTextFile(`${dir}/projects.json`), readTextFile(`${dir}/projects.local.json`)]);
-  const key = (raw === null ? {} : JSON.parse(raw))?.default_agent ?? "omp";
+  const key = (raw === null ? {} : JSON.parse(raw))?.default_agent ?? "yukon";
   const program = (await knownAgents({ on })).find((p) => p.key === key && p.installed && p.run?.length);
   run("space.new", { folder: path, name, tab: key, argv: program?.run ?? [key], machine: on ?? "" });
   let space;

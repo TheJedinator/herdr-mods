@@ -242,7 +242,7 @@ export async function repair(pr, kind, clonePath) {
     if (!place) return { needClone: true };
     const { on, remote } = place;
     const raw = await readTextFile(`${appHome()}/projects.json`);
-    const agent = (raw === null ? {} : JSON.parse(raw))?.default_agent ?? "omp";
+    const agent = (raw === null ? {} : JSON.parse(raw))?.default_agent ?? "yukon";
     const program = (await knownAgents({ on })).find(p => p.key === agent && p.installed && p.run?.length);
     if (!program) throw new Error(`Configured agent ${agent} is not installed on ${on || "this machine"}`);
     const path = place.path ?? await create(pr, place);

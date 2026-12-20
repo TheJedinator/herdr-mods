@@ -11,7 +11,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, exec, home, knownAgents, layout, openOverlay, pickFolder, props, run, spaces, theme } from "herdr";
 import { branches, createSpace, expand, generate, listStarts, mainCheckout, projectsFile, pullRequests, typedStart } from "./create.js";
 
-const AGENTS = ["pi", "omp", "opencode", "claude"];
+const AGENTS = ["pi", "omp", "opencode", "claude", "yukon"];
 const WIDE = 160; // below this the sidebar block is a rail
 
 function find(node, id) {
@@ -61,12 +61,12 @@ export default class SpaceLauncher extends View {
     // Typing means a new branch, so it drops the picked row; clearing the filter keeps it.
     this.filter.on("change", (_e, cx) => { if (this.filter.value().trim()) this.pick = null; cx.notify(); });
     cx.spawn(async (cx) => {
-      try { this.agent = (await projectsFile()).defaultAgent; } catch { this.agent ||= "omp"; }
+      try { this.agent = (await projectsFile()).defaultAgent; } catch { this.agent ||= "yukon"; }
       cx.notify();
     });
     cx.spawn(async (cx) => {
       try { this.agents = await knownAgents(); } catch { this.agents = []; }
-      if (!this.agent) this.agent = this.agents.find((a) => a.installed)?.key ?? "omp";
+      if (!this.agent) this.agent = this.agents.find((a) => a.installed)?.key ?? "yukon";
       cx.notify();
     });
     // The keyboard starts in the folder field: type to retarget, Enter to create.
