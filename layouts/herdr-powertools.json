@@ -546,7 +546,8 @@
     }
   ],
   "link_handlers": [
-    "editor-links"
+    "editor-links",
+    "web-links"
   ],
   "toast": "toast-names",
   "theme": {

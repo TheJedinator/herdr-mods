@@ -16,12 +16,28 @@ herdr-app do layout.switch '{"name":"powertools"}'
 
 Run the installer again to update. Use `HERDR_APP_HOME` and `HERDR_BIN_DIR` to target a separate initialized home and launcher directory. `--programs` opts in to the original agent commands: **they bypass interactive permission checks**. Omit it on a shared or untrusted machine. The installer does not switch layouts or import spaces, credentials or drafts. Do not let a second installer or chezmoi sync over the same files.
 
+## Browser plugin
+
+`web-links` depends on [`herdr-web-browser`](https://github.com/MattJColes/herdr-web-browser), which is installed separately:
+
+```sh
+git clone https://github.com/MattJColes/herdr-web-browser
+cd herdr-web-browser
+cargo build --release
+./target/release/herdr-web-browser install-cli
+herdr-web-browser install-browser
+herdr-web-browser install-desktop
+herdr-web-browser install-agents
+```
+
+The profile ships the `web-links` mod and adds it to all three layouts' `link_handlers` after `editor-links`. It sends Cmd-clicked (Ctrl-clicked elsewhere) `localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`, `*.localhost`, `192.168.x.x` and `10.x.x.x` URLs to `herdr-web-browser --owner <terminal> open <url> --show`, so each terminal gets its own browser tab and the live view opens beside the clicked pane. Other links keep Herdr's normal opener. Herdr's link handlers only fire on its own link-click gesture: Cmd-click on macOS, Ctrl-click elsewhere. Herdr ignores Shift for links and does not pass modifier state to handlers, so Ctrl+Shift-click cannot trigger this handler.
+
 ## What the working installation contains
 
 | Owner | Contents |
 |---|---|
 | Stock Herdr | Window, core, stock mods and layouts, generated typings. Baseline: Herdr Desktop 0.1.21 on macOS. |
-| This profile | `power-tabs`, `my-side`, `my-tabs`, `space-launcher`, `agent-settings`, `my-worktrees`, `review`, `diffr`, `my-picker`; three layouts; four Warm Burnout themes; keys, settings and project defaults. `my-picker` is a clone of Herdr's picker with ⌘P bound to it: spaces that need you and spaces whose agents finished sort first, tabs inside a space follow the same order, and the list opens on the first finished or blocked agent. `my-spaces` remains for older setups; no active layout uses it. |
+| This profile | `power-tabs`, `my-side`, `my-tabs`, `space-launcher`, `agent-settings`, `my-worktrees`, `review`, `diffr`, `my-picker`, `web-links`; three layouts; four Warm Burnout themes; keys, settings and project defaults. `my-picker` is a clone of Herdr's picker with ⌘P bound to it: spaces that need you and spaces whose agents finished sort first, tabs inside a space follow the same order, and the list opens on the first finished or blocked agent. `my-spaces` remains for older setups; no active layout uses it. |
 | [Power Tools fork](https://github.com/TheJedinator/herdr-powertools) | Twenty-four mods from `701ae4dee9ce77b16dc1e5bd4b8b31784f5ac1bf` (upstream `main` plus OMP, Pi and Yukon usage). `file-editor` comes from `834d9e4331ee45ab4d53ad7a82d91773ce448208`, with 15-point text in both previews. Uses the upstream Agent Usage settings panel in place of the old Power Tools Settings usage tab. |
 | Local machine | Projects, org and team filters, agent credentials, Spotify account, checkout contents, private work mods and `factories.json`. Restore those separately. |
 
@@ -32,6 +48,8 @@ Not part of the active layout: the separately installed package-manager dialog (
 ## Try it
 
 Open a Git checkout in a Herdr space. Open a Markdown file from Files. Press **⌘⇧V** or choose **Preview to the Side** to render a fenced `mermaid` block. **⌘⇧F** opens project search; **⌘⇧R** shows review; **⌘⇧G** opens the diff beside the terminal. Use **Worktrees** on the tab bar for the current checkout. A diagram is a picture in preview; select or copy its text from the source editor.
+
+**Open a local site in the browser pane.** Start the dev server, then Cmd-click a `localhost` or LAN URL in the terminal. The `herdr-web-browser` live view opens beside that pane. Use `herdr-web-browser open <url> --show` or **+ → Browser** to open it directly, and `herdr-web-browser stop` to shut it down.
 
 **Review a pull request.** Choose a PR from **Mine** or **Review requests**. A new review opens in your current space; selecting the same PR resumes its tab. Use **Overview** for the description, **Files** for code and **Threads** for feedback. Threads with the latest replies appear first. Expand a finding to read its replies, jump to the diff or resolve it. Choose **Unresolved** to see only open threads. **Back to queue** and worktree actions are under **⋯**.
 
