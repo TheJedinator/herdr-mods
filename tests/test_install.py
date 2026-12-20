@@ -18,7 +18,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = REPO / "install.sh"
-BASE_SHA = "a850cf7247abf001fe79de3e5dfad3f3bebd7fcd"
+BASE_SHA = "701ae4dee9ce77b16dc1e5bd4b8b31784f5ac1bf"
 EDITOR_SHA = "834d9e4331ee45ab4d53ad7a82d91773ce448208"
 
 
