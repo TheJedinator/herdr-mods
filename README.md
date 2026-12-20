@@ -18,15 +18,9 @@ Run the installer again to update. Use `HERDR_APP_HOME` and `HERDR_BIN_DIR` to t
 
 ## Browser plugin
 
-`web-links` depends on [`herdr-web-browser`](https://github.com/MattJColes/herdr-web-browser), which is installed separately:
+`web-links` depends on [`herdr-web-browser`](https://github.com/MattJColes/herdr-web-browser). `install.sh` installs it: when the CLI is absent it clones the repo to `HERDR_WEB_BROWSER_DIR` (default `~/projects/herdr-web-browser`), builds it with `cargo`, runs `install-cli`, `install-browser` and `install-desktop` against this Herdr home. When the CLI is already present, it only runs `install-desktop` to refresh the desktop mods. Pass `--no-browser` to skip it. The agent instructions need a separate opt-in:
 
 ```sh
-git clone https://github.com/MattJColes/herdr-web-browser
-cd herdr-web-browser
-cargo build --release
-./target/release/herdr-web-browser install-cli
-herdr-web-browser install-browser
-herdr-web-browser install-desktop
 herdr-web-browser install-agents
 ```
 

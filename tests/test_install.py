@@ -117,10 +117,10 @@ class InstallerTest(unittest.TestCase):
         git(repo, "commit", "-q", "-m", "editor")
         git(repo, "tag", "editor")
 
-    def run_install(self, *args, expect=0):
+    def run_install(self, *args, expect=0, extra_env=None):
         result = subprocess.run(
-            ["sh", str(self.installer), "--yes", "--power-tools", str(self.store), *args],
-            cwd=self.source, env=self.env, capture_output=True, text=True,
+            ["sh", str(self.installer), "--yes", "--no-browser", "--power-tools", str(self.store), *args],
+            cwd=self.source, env={**self.env, **(extra_env or {})}, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, expect,
                          f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
@@ -335,7 +335,7 @@ class InstallerTest(unittest.TestCase):
             if found:
                 (tools / tool).symlink_to(found)
         env = {**self.env, "PATH": str(tools)}
-        subprocess.run(["/bin/sh", str(self.installer), "--yes", "--power-tools", str(self.store)],
+        subprocess.run(["/bin/sh", str(self.installer), "--yes", "--no-browser", "--power-tools", str(self.store)],
                        cwd=self.source, env=env, capture_output=True, text=True, check=True)
         personal = read_json(self.home / "layouts/herdr.json")
         self.assertNotIn("product-factory", json.dumps(personal))
@@ -419,6 +419,44 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("no answer", result.stderr)
         self.assertFalse((self.home / "mods").exists())
 
+    def test_installs_browser_plugin_or_reuses_its_checkout(self):
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        calls = self.tmp / "herdr-web-browser-calls"
+        fake = tools / "herdr-web-browser"
+        write(fake, "#!/bin/sh\n"
+                    f"printf '%s\\n' \"$*\" >> '{calls}'\n"
+                    "if [ \"$1\" = install-cli ]; then exit 0; fi\n"
+                    "if [ \"$1\" = install-browser ]; then exit 0; fi\n"
+                    "if [ \"$1\" = install-desktop ]; then [ -n \"$HERDR_APP_HOME\" ] && exit 0; exit 1; fi\n"
+                    "exit 1\n")
+        fake.chmod(0o755)
+        env = {
+            **self.env,
+            "PATH": f"{tools}:{self.env.get('PATH', '')}",
+        }
+        result = subprocess.run(
+            ["sh", str(self.installer), "--yes", "--power-tools", str(self.store)],
+            cwd=self.source, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Updating herdr-web-browser desktop mods", result.stdout)
+        self.assertEqual(calls.read_text().splitlines(), ["install-desktop"])
+        before = self.snapshot(self.home)
+        check = subprocess.run(
+            ["sh", str(self.installer), "--check", "--power-tools", str(self.store)],
+            cwd=self.source, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(check.returncode, 0)
+        self.assertIn("would update herdr-web-browser desktop mods", check.stdout)
+        self.assertEqual(before, self.snapshot(self.home))
+        skipped = subprocess.run(
+            ["sh", str(self.installer), "--yes", "--no-browser", "--power-tools", str(self.store)],
+            cwd=self.source, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(skipped.returncode, 0)
+        self.assertEqual(calls.read_text().splitlines(), ["install-desktop"])
+
     def test_real_source_tree_is_complete(self):
         # Guard the actual checkout: every expected local mod, layout, theme and launcher
         # is present, and the helper is stdlib-only.
@@ -436,6 +474,7 @@ class InstallerTest(unittest.TestCase):
         expected = {
             "agent-settings", "diffr", "my-picker", "my-side", "my-spaces",
             "my-tabs", "my-worktrees", "power-tabs", "review", "space-launcher",
+            "web-links",
         }
         found = {p.name for p in (REPO / "mods").iterdir()
                  if p.is_dir() and (p / "mod.json").is_file()}
