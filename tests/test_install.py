@@ -18,7 +18,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = REPO / "install.sh"
-BASE_SHA = "ad55118165d36bd73de08553422ec0b6d24aae57"
+BASE_SHA = "701ae4dee9ce77b16dc1e5bd4b8b31784f5ac1bf"
 EDITOR_SHA = "834d9e4331ee45ab4d53ad7a82d91773ce448208"
 
 
@@ -76,11 +76,12 @@ class InstallerTest(unittest.TestCase):
         git(repo, "config", "user.email", "test@example.invalid")
         git(repo, "config", "user.name", "Installer Test")
         mods = [
-            "agent-usage", "back-and-forward", "editor-links", "file-editor",
-            "file-explorer", "git-diff", "git-panel", "go-to-file", "hide-names",
-            "mark-agents-unread", "pane-names", "powertools-settings", "project-search",
-            "quick-actions", "side-names", "spaces-sidebar", "spotify-mini", "tabs-names",
-            "toast-names",
+            "agent-usage", "back-and-forward", "database-explorer", "editor-links",
+            "file-editor", "file-explorer", "git-diff", "git-panel", "go-to",
+            "go-to-file", "hide-names", "issues", "machine-stats",
+            "mark-agents-unread", "pane-menu", "pane-names", "powertools-settings",
+            "project-search", "quick-actions", "side-names", "spaces-sidebar",
+            "spotify-mini", "tabs-names", "toast-names",
         ]
         for mod in mods:
             folder = "file-editor" if mod == "file-editor" else "sample"
