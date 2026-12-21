@@ -77,11 +77,12 @@ test('attention comes first, ready second, and waiting and merged start folded',
     { ...f.pr, title: 'Already merged', merged: true },
   ];
   f.list.refresh(f.cx); await f.done();
-  const order = ['Needs attention', 'Review feedback', 'Broken CI', 'Ready to merge', 'Ship this', 'Waiting', '▸ Recently merged · 1'];
+  const order = ['Your move', 'Review feedback', 'Broken CI', 'Ready to merge', 'Ship this', 'Waiting on others', 'Recently merged'];
   assert.deepEqual(f.tree().filter(item => order.includes(item)), order);
   assert.ok(!f.tree().includes('Pending review') && !f.tree().includes('Already merged'));
-  f.click('▸ Recently merged · 1')();
-  assert.ok(f.tree().includes('Already merged') && f.tree().includes('▾ Recently merged · 1'));
+  const heading = f.tree().find(node => Object.hasOwn(node, 'click') && node.parts?.some(p => p.parts?.includes('Recently merged')));
+  heading.click({}, f.cx);
+  assert.ok(f.tree().includes('Already merged'));
 });
 
 test('rows group under their repo heading, and each row names its PR number and branch', async () => {
@@ -100,15 +101,25 @@ test('rows group under their repo heading, and each row names its PR number and 
   }
 });
 
-test('a row names one reason; unresolved threads open the conversation on them', async () => {
+test('a row names one reason; comments to answer open the conversation on them', async () => {
   const f = await fixture();
-  assert.ok(f.tree().includes('2 unresolved') && !f.tree().includes('CI failing'));
-  f.click('2 unresolved')();
+  assert.ok(f.tree().includes('2 comments to answer') && !f.tree().includes('CI failing'));
+  f.click('2 comments to answer')();
   assert.deepEqual(f.opened, [[4, 'unresolved']]);
   assert.deepEqual(f.picked, [4]);
   services.loadPRs = async () => [{ ...f.pr, unresolved: 0 }];
   f.list.refresh(f.cx); await f.done();
   assert.ok(f.tree().includes('CI failing'));
+});
+
+test('threads I answered last wait on the reviewer, so the PR is not my move', async () => {
+  const f = await fixture();
+  services.loadPRs = async () => [{ ...f.pr, failed: false, ready: false, status: 'Waiting for review', unresolved: 2, unanswered: 0, activity: null }];
+  f.list.refresh(f.cx); await f.done();
+  assert.ok(!f.tree().includes('Your move'));
+  assert.ok(f.tree().includes('Waiting on others'));
+  f.list.waiting = true;
+  assert.ok(f.tree().includes('Waiting for review · 2 open threads'));
 });
 
 test('secondary actions hide behind ⋯, so a row carries no merge button', async () => {
@@ -125,9 +136,9 @@ test('new feedback stays actionable until the threads have been read', async () 
   f.list.refresh(f.cx); await f.done();
   f.click('New feedback')();
   assert.deepEqual(f.opened, [[4, 'threads']]);
-  assert.ok(f.tree().includes('Needs attention'));
+  assert.ok(f.tree().includes('Your move'));
   f.store.set(`review.seen:${f.pr.url}`, f.pr.activity);
-  assert.ok(!f.tree().includes('Needs attention') && f.tree().includes('Waiting'));
+  assert.ok(!f.tree().includes('Your move') && f.tree().includes('Waiting on others'));
 });
 
 test('duplicate clicks start one repair; a cancelled clone pick leaves no message', async () => {

@@ -10,8 +10,6 @@ const POLL = 60000;
 const SNAPSHOT = "review.mine"; // the last list, drawn at once on start while it refreshes
 const errorText = err => msg(err).slice(0, 800);
 const spinner = t => svg('mods/workspace-chrome/spinner.svg').size(12).flex_none().text_color(t.working).spin(900);
-const button = (t, id, label, click) => h_flex().id(id).flex_none().items_center().gap(3).rounded(4).px(5).py(2)
-  .text_color(t.accent).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => click(cx)).child(label);
 const key = pr => `${pr.repo}#${pr.number}`;
 
 function byRepo(rows) {
@@ -23,6 +21,8 @@ function byRepo(rows) {
   return [...groups];
 }
 const unread = pr => pr.activity && Date.parse(pr.activity) > (Date.parse(localStorage.getItem(`review.seen:${pr.url}`)) || 0);
+// Unresolved threads whose last word isn't mine. Snapshots from before `unanswered` count every one.
+const toAnswer = pr => pr.unanswered ?? pr.unresolved ?? 0;
 const ID = pr => `${pr.repo.replace(/\//g, "-")}-${pr.number}`;
 
 // The Mine segment: my open PRs across repos, grouped by what they need from me — attention,
@@ -106,14 +106,17 @@ export class MinePRs {
     });
   }
 
-  // The one thing between this PR and merge, most blocking first. A reason with a view opens it.
+  // The one thing between this PR and merge, most blocking first. A reason with a view opens
+  // it; `act` marks a reason that is my move.
   reason(pr) {
-    if (pr.merged) return { text: `merged into ${pr.target}` };
-    if (pr.unresolved) return { text: `${pr.unresolved} unresolved`, view: "unresolved" };
-    if (pr.failed) return { text: "CI failing" };
-    if (pr.changesRequested) return { text: "Changes requested", view: "threads" };
-    if (unread(pr)) return { text: "New feedback", view: "threads" };
-    return { text: pr.status };
+    const owed = toAnswer(pr);
+    if (pr.merged) return { text: `Merged into ${pr.target}` };
+    if (owed) return { text: `${owed} comment${owed === 1 ? "" : "s"} to answer`, view: "unresolved", act: true };
+    if (pr.failed) return { text: "CI failing", act: true };
+    if (pr.changesRequested) return { text: "Changes requested", view: "threads", act: true };
+    if (unread(pr)) return { text: "New feedback", view: "threads", act: true };
+    if (pr.unresolved) return { text: `${pr.status} · ${pr.unresolved} open thread${pr.unresolved === 1 ? "" : "s"}`, view: "unresolved" };
+    return { text: pr.status, ready: pr.ready };
   }
 
   // The row's secondary actions, in the order they matter.
@@ -155,20 +158,22 @@ export class MinePRs {
     const pending = this.busy?.pr === pr ? this.busy.action : null;
     const reason = this.reason(pr);
     const items = this.actions(pr, agent);
-    return v_flex().id(pr.url).flex_none().min_w(0).gap(2).px(8).py(6).rounded(5).cursor_pointer()
+    // Title, then a quiet line of facts; the reason sits where the eye lands after the title,
+    // coloured only when it is my move (red) or the PR can ship (green).
+    const tone = reason.act ? t.blocked : reason.ready ? t.ansi2 : t.muted;
+    const working = agent?.terminal && agent.status !== 'idle';
+    return v_flex().id(pr.url).flex_none().min_w(0).gap(2).px(8).py(6).rounded(6).cursor_pointer()
       .when(sel, e => e.bg(t.selected)).hover(s => s.bg(t.hover))
       .on_click((_e, cx) => this.open(pr, cx))
-      .child(h_flex().gap(6).min_w(0)
-        .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`#${pr.number}`))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).tooltip(pr.title).child(pr.title)))
-      .when(Boolean(pr.branch), e => e.child(div().w_full().truncate().text_size(10.5).text_color(t.dim).tooltip(pr.branch).child(pr.branch)))
-      .child(h_flex().gap(6).items_center().min_w(0)
-        .child(h_flex().flex_none().gap(3).items_center().rounded(4).px(4).text_size(10.5)
-          .text_color(reason.view ? t.blocked : t.muted)
+      .child(div().w_full().min_w(0).truncate().text_size(12.5).text_color(t.foreground).tooltip(pr.title).child(pr.title))
+      .child(h_flex().gap(6).items_center().min_w(0).text_size(11)
+        .child(div().flex_none().text_color(t.dim).child(`#${pr.number}`))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).tooltip(pr.branch ?? '').child(pr.branch ?? ''))
+        .when(Boolean(working), e => e.child(div().flex_none().text_color(t.working).tooltip(`An agent is ${agent.status} on this branch`).child('agent')))
+        .child(h_flex().id(`${pr.url}-reason`).flex_none().rounded(4).px(4).text_color(tone)
           .when(Boolean(reason.view), e => e.cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); this.open(pr, cx, reason.view); }))
           .child(reason.text))
-        .child(div().flex_1())
         .when(items.length > 0, e => e.child(this.more(t, pr, items, enabled, pending))))
       .when(Boolean(agent?.error), e => e.child(div().text_size(11).text_color(t.ansi3).child(`Agent lookup: ${agent.error}`)));
   }
@@ -179,7 +184,7 @@ export class MinePRs {
     const s = { attention: [], ready: [], waiting: [], merged: [] };
     for (const pr of this.rows.filter(match)) {
       if (pr.merged) s.merged.push(pr);
-      else if (pr.needsAuthor || pr.unresolved || unread(pr)) s.attention.push(pr);
+      else if (pr.needsAuthor || toAnswer(pr) || unread(pr)) s.attention.push(pr);
       else if (pr.ready) s.ready.push(pr);
       else s.waiting.push(pr);
     }
@@ -198,12 +203,16 @@ export class MinePRs {
       .child(div().min_w(0).truncate().text_size(10.5).font_medium().text_color(t.muted).tooltip(repo).child(repo));
   }
 
+  // Same weight as the review groups: an open group is a section title, a folded one a quiet
+  // counted line.
   heading(t, label, n, toggle, folded) {
-    return h_flex().id(`mine-head-${label.split(" ")[0].toLowerCase()}`).flex_none().h(22).px(8).gap(4).items_center().rounded(5).bg(t.chrome)
+    return h_flex().id(`mine-head-${label.split(" ")[0].toLowerCase()}`).flex_none().h(folded ? 24 : 28).px(8).gap(6).items_center().rounded(5)
+      .when(!folded, e => e.mt(6))
       .when(Boolean(toggle), e => e.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { toggle(); cx.notify(); }))
-      .when(Boolean(toggle), e => e.child(div().w(8).flex_none().text_size(9).text_color(t.dim).child(folded ? "▸" : "▾")))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(label))
-      .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
+      .child(div().w(8).flex_none().text_size(9).text_color(t.dim).child(toggle ? (folded ? "▸" : "▾") : ""))
+      .child(div().flex_1().min_w(0).truncate().text_size(folded ? 11.5 : 12).when(!folded, e => e.font_semibold())
+        .text_color(folded ? t.muted : t.foreground).child(label))
+      .child(div().flex_none().text_size(11).text_color(folded ? t.dim : t.muted).child(String(n)));
   }
 
   // The list's rows into `out`, with each drawn row's key in `slots` (aligned), so the panel
@@ -216,18 +225,16 @@ export class MinePRs {
     const s = this.sections(filter);
     if (!this.loaded && !this.loadError) add(h_flex().items_center().gap(4).px(8).py(6).child(spinner(t)).child('Loading pull requests…'));
     else if (!this.rows.some(pr => !pr.merged)) add(div().px(8).py(6).text_size(12).text_color(t.dim).child('No open pull requests.'));
-    for (const [label, rows, folded] of [['Needs attention', s.attention, false], ['Ready to merge', s.ready, false], ['Waiting', s.waiting, !this.waiting]]) {
+    const groups = [['Your move', s.attention, null], ['Ready to merge', s.ready, null],
+      ['Waiting on others', s.waiting, 'waiting'], ['Recently merged', s.merged, 'merged']];
+    for (const [label, rows, fold] of groups) {
       if (!rows.length) continue;
-      add(this.heading(t, label, rows.length, label === 'Waiting' ? () => { this.waiting = !this.waiting; } : null, folded));
+      const folded = fold ? !this[fold] : false;
+      add(this.heading(t, label, rows.length, fold ? () => { this[fold] = !this[fold]; } : null, folded));
       if (!folded) for (const [repo, group] of byRepo(rows)) {
         add(this.repoHead(t, repo));
         for (const pr of group) add(this.row(t, pr, key(pr) === sel), key(pr));
       }
-    }
-    add(button(t, 'merged', `${this.merged ? '▾' : '▸'} Recently merged · ${s.merged.length}`, cx => { this.merged = !this.merged; cx.notify(); }));
-    if (this.merged) for (const [repo, group] of byRepo(s.merged)) {
-      add(this.repoHead(t, repo));
-      for (const pr of group) add(this.row(t, pr, key(pr) === sel), key(pr));
     }
     return out;
   }
