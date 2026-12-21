@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Inbox fetcher",
+  "palette": [
+    { "title": "Inbox: Check GitHub now", "command": "inbox-status.refresh", "group": "Inbox", "words": "inbox sync github checks reviews" },
+    { "title": "Inbox: Sweep Slack now", "command": "inbox-status.slack", "group": "Inbox", "words": "inbox slack asks sweep" }
+  ]
+}

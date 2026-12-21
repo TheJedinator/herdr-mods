@@ -23,6 +23,12 @@ mods/diffr
   Modified from Herdr's shipped "changes" mod (0.1.8), Apache License 2.0,
   via vytasgavelis/herdr-reviewer (MIT), Copyright (c) 2026 Vytas Gavelis.
 
+mods/inbox and mods/inbox-status
+  Adapted from digitaltracer/herdr-plugins (MIT), Copyright (c) 2026 Adarsh N B.
+  Modified: headless runs go through a configurable harness (Yukon or Pi) and
+  MCPLocker's Slack tools instead of claude.ai; no Linear, board or standup;
+  shared state uses inbox.* keys.
+
 mods/review
   Started from iampedii/herdr-redline, which states no licence. The author of
   this repository has rewritten and extended it and publishes it here under the

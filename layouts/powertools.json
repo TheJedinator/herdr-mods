@@ -451,6 +451,13 @@
                           "content": {
                             "mod": "my-worktrees"
                           }
+                        },
+                        {
+                          "id": "inbox",
+                          "type": "block",
+                          "content": {
+                            "mod": "inbox"
+                          }
                         }
                       ]
                     }
@@ -536,6 +543,7 @@
           "background": "chrome"
         },
         { "id": "review-keys", "type": "block", "size": { "px": 0 }, "content": { "mod": "review", "props": { "keys": true } } },
+        { "id": "inbox-keys", "type": "block", "size": { "px": 0 }, "content": { "mod": "inbox-status", "props": { "keys": true } } },
         {
           "id": "search-keys",
           "type": "block",
