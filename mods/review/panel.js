@@ -8,6 +8,7 @@ import { parse, rewrite, PICKERS, PEOPLE, picked, hasToken, toggle } from "./fil
 import { MinePRs } from "./mine-list.js";
 import { prefetch } from "./clones.js";
 import { triage, waitingOnMe } from "./triage.js";
+import { stackOrder, stackInfo } from "./stacks.js";
 import { openCommand } from "./open.js";
 
 const ICONS = "mods/workspace-chrome";
@@ -219,7 +220,7 @@ export class Panel {
   // The rows this segment draws, in the order they are drawn: the keyboard walks them.
   list() {
     if (this.seg === "mine") return this.mine.list(this.texts.mine);
-    return this.groups().flatMap((g) => (this.isOpen(g) ? g.rows : []));
+    return this.groups().flatMap((g) => (this.isOpen(g) ? stackOrder(g.rows).map(({ pr }) => pr) : []));
   }
 
   // Reviewing's rows by what they ask of me (triage.js). A search names no requester, so its
@@ -290,12 +291,13 @@ export class Panel {
   // Reviewing's row: the title first, then who, where and how big, so a glance says whether
   // it fits the next ten minutes. The right edge holds unresolved threads (they open the
   // conversation) or checks that aren't green. Neither is my task, so neither is red.
-  row(t, r, sel) {
+  row(t, r, sel, depth = 0) {
     const unread = r.unresolved > 0;
+    const stack = this.stacks?.get(r.url);
     const where = this.repo ? null : r.repo.split("/").pop();
     const size = r.add != null ? `+${r.add} −${r.del}` : null;
     const ci = r.ci && r.ci !== "success" ? r.ci : null;
-    return h_flex().id(`rq-${r.repo}-${r.number}`).flex_none().px(8).py(6).gap(8).items_center().rounded(6).cursor_pointer()
+    return h_flex().id(`rq-${r.repo}-${r.number}`).flex_none().pr(8).pl(8 + 14 * depth).py(6).gap(8).items_center().rounded(6).cursor_pointer()
       .when(sel, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.pick(r); this.open(r, cx); })
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -305,6 +307,8 @@ export class Panel {
           .child(div().flex_none().text_color(t.muted).child(r.author))
           .when(Boolean(where), (e) => e.child(div().min_w(0).truncate().child(where)))
           .child(div().flex_none().child(`#${r.number}`))
+          .when(Boolean(stack), (e) => e.child(div().flex_none().text_color(t.muted)
+            .tooltip(stack.below ? `Sits on #${stack.below.number}` : "Bottom of the stack").child(`${stack.pos}/${stack.size}`)))
           .when(Boolean(size), (e) => e.child(div().flex_none().child(size)))
           .when(Boolean(r.updated), (e) => e.child(div().flex_none().child(ago(r.updated))))))
       .when(unread, (e) => e.child(div().id(`rq-unresolved-${r.repo}-${r.number}`).flex_none().px(6).py(1).rounded(4)
@@ -385,13 +389,14 @@ export class Panel {
     else if (this.seg === "repo" && org) add(div().p(8).text_size(12).text_color(t.dim).child("Focus a terminal in a GitHub checkout to browse its pull requests."));
     else {
       const groups = this.groups();
+      this.stacks = stackInfo(this.rows);
       if (!groups.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches."
         : this.seg === "repo" ? "No open pull requests in this repo." : "Nothing waiting on you here."));
       else if (this.seg === "reviewing" && !groups.some((g) => !g.folded)) add(div().px(8).pt(8).pb(4).text_size(12).text_color(t.muted).child("Nothing needs your review. The rest is below."));
       for (const g of groups) {
         const open = this.isOpen(g);
         add(this.groupHead(t, g, open));
-        if (open) for (const r of g.rows) add(this.row(t, r, keyOf(r) === this.sel), keyOf(r));
+        if (open) for (const { pr: r, depth } of stackOrder(g.rows)) add(this.row(t, r, keyOf(r) === this.sel, depth), keyOf(r));
       }
     }
     // The stored or moved selection: put the row back on screen once, and keep the keyboard on it.

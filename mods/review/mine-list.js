@@ -5,6 +5,7 @@ import { loadPRs } from "./mine.js";
 import { findAgent, repairOrPick } from "./agents.js";
 import { matcher, msg, prFields } from "./lib.js";
 import { prefetch } from "./clones.js";
+import { stackOrder, stackInfo } from "./stacks.js";
 
 const POLL = 60000;
 const SNAPSHOT = "review.mine"; // the last list, drawn at once on start while it refreshes
@@ -152,8 +153,9 @@ export class MinePRs {
           .child(label))));
   }
 
-  row(t, pr, sel) {
+  row(t, pr, sel, depth = 0) {
     const agent = this.agentMap.get(pr.url);
+    const stack = this.stacks?.get(pr.url);
     const enabled = !this.loading && !this.busy && !this.loadError;
     const pending = this.busy?.pr === pr ? this.busy.action : null;
     const reason = this.reason(pr);
@@ -162,12 +164,14 @@ export class MinePRs {
     // coloured only when it is my move (red) or the PR can ship (green).
     const tone = reason.act ? t.blocked : reason.ready ? t.ansi2 : t.muted;
     const working = agent?.terminal && agent.status !== 'idle';
-    return v_flex().id(pr.url).flex_none().min_w(0).gap(2).px(8).py(6).rounded(6).cursor_pointer()
+    return v_flex().id(pr.url).flex_none().min_w(0).gap(2).pr(8).pl(8 + 14 * depth).py(6).rounded(6).cursor_pointer()
       .when(sel, e => e.bg(t.selected)).hover(s => s.bg(t.hover))
       .on_click((_e, cx) => this.open(pr, cx))
       .child(div().w_full().min_w(0).truncate().text_size(12.5).text_color(t.foreground).tooltip(pr.title).child(pr.title))
       .child(h_flex().gap(6).items_center().min_w(0).text_size(11)
         .child(div().flex_none().text_color(t.dim).child(`#${pr.number}`))
+        .when(Boolean(stack), e => e.child(div().flex_none().text_color(t.muted)
+          .tooltip(stack.below ? `Sits on #${stack.below.number}` : 'Bottom of the stack').child(`${stack.pos}/${stack.size}`)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).tooltip(pr.branch ?? '').child(pr.branch ?? ''))
         .when(Boolean(working), e => e.child(div().flex_none().text_color(t.working).tooltip(`An agent is ${agent.status} on this branch`).child('agent')))
         .child(h_flex().id(`${pr.url}-reason`).flex_none().rounded(4).px(4).text_color(tone)
@@ -195,7 +199,7 @@ export class MinePRs {
   list(filter) {
     const s = this.sections(filter);
     return [s.attention, s.ready, this.waiting ? s.waiting : [], this.merged ? s.merged : []]
-      .flatMap(rows => byRepo(rows).flatMap(([, group]) => group));
+      .flatMap(rows => byRepo(rows).flatMap(([, group]) => stackOrder(group).map(({ pr }) => pr)));
   }
 
   repoHead(t, repo) {
@@ -223,6 +227,7 @@ export class MinePRs {
     if (this.loadNote) add(div().px(8).py(4).text_size(12).text_color(t.muted).child(this.loadNote));
     if (this.note) add(div().px(8).py(4).text_size(12).text_color(t.ansi3).child(this.note));
     const s = this.sections(filter);
+    this.stacks = stackInfo(this.rows.filter(pr => !pr.merged));
     if (!this.loaded && !this.loadError) add(h_flex().items_center().gap(4).px(8).py(6).child(spinner(t)).child('Loading pull requests…'));
     else if (!this.rows.some(pr => !pr.merged)) add(div().px(8).py(6).text_size(12).text_color(t.dim).child('No open pull requests.'));
     const groups = [['Your move', s.attention, null], ['Ready to merge', s.ready, null],
@@ -233,7 +238,7 @@ export class MinePRs {
       add(this.heading(t, label, rows.length, fold ? () => { this[fold] = !this[fold]; } : null, folded));
       if (!folded) for (const [repo, group] of byRepo(rows)) {
         add(this.repoHead(t, repo));
-        for (const pr of group) add(this.row(t, pr, key(pr) === sel), key(pr));
+        for (const { pr, depth } of stackOrder(group)) add(this.row(t, pr, key(pr) === sel, depth), key(pr));
       }
     }
     return out;

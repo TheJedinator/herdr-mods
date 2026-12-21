@@ -221,3 +221,16 @@ test('refused rows are counted, and GitHub’s message never reaches the window'
   assert.ok(f.tree().includes('1 pull request(s) hidden: GitHub refused access.'));
   assert.ok(!f.tree().some(item => typeof item === 'string' && item.includes('acme-internal')));
 });
+
+test('a stacked PR is drawn under the PR it sits on and names its place', async () => {
+  const f = await fixture();
+  services.loadPRs = async () => [
+    { ...f.pr, number: 6, url: 'u6', title: 'Top', branch: 'b', target: 'a' },
+    { ...f.pr, number: 5, url: 'u5', title: 'Bottom', branch: 'a', target: 'main' },
+  ];
+  f.list.refresh(f.cx); await f.done();
+  const items = f.tree();
+  assert.ok(items.indexOf('Bottom') < items.indexOf('Top'));
+  assert.ok(items.includes('1/2') && items.includes('2/2'));
+  assert.deepEqual(f.list.list('').map(pr => pr.number), [5, 6]);
+});
