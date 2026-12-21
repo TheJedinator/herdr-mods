@@ -200,3 +200,10 @@ test('a query with no data fails with GitHub’s message, not the response body'
   failWith = { errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible' }] };
   await assert.rejects(loadPRs(null), (err) => err.message === 'Resource not accessible');
 });
+
+test('the row keeps the names of failing checks, not passing or pending ones', async () => {
+  const contexts = [{ __typename: 'CheckRun', name: 'rspec', conclusion: 'FAILURE' }, { __typename: 'CheckRun', name: 'lint', conclusion: 'SUCCESS' },
+    { __typename: 'CheckRun', name: 'build', conclusion: null }, { __typename: 'StatusContext', context: 'ci/legacy', state: 'ERROR' }];
+  serve = authored([raw(1, { ...ci('FAILURE'), checkRuns: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: contexts } } } }] } })]);
+  assert.deepEqual((await loadPRs(null))[0].failing, ['rspec', 'ci/legacy']);
+});

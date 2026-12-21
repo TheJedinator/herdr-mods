@@ -80,7 +80,14 @@ async function feedback(p, compassLogin) {
   return { compass, unresolved, unanswered: theirs, activity };
 }
 
-const FIELDS = `${STATUS} baseRefOid url number title createdAt updatedAt additions deletions changedFiles headRefName headRepository { nameWithOwner } repository { nameWithOwner } ${feedbackSelection}`;
+// The failing checks by name, for the row: the rollup's state alone says only "failing".
+const FAILING = `checkRuns: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename
+  ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } }`;
+const BAD = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+export const failingChecks = (p) => (p.checkRuns?.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [])
+  .filter((c) => BAD.has(c.conclusion ?? c.state)).map((c) => c.name ?? c.context);
+
+const FIELDS = `${STATUS} ${FAILING} baseRefOid url number title createdAt updatedAt additions deletions changedFiles headRefName headRepository { nameWithOwner } repository { nameWithOwner } ${feedbackSelection}`;
 const OPEN = connection("pullRequests", FIELDS, "states: [OPEN], orderBy: { field: UPDATED_AT, direction: DESC }, first: 20, after: $after");
 
 // Open PRs, then PRs merged in the last seven days.
@@ -106,7 +113,7 @@ export async function loadPRs(compassLogin, hidden = []) {
       url: p.url, repo: p.repository.nameWithOwner, number: p.number, title: p.title, head: p.headRefOid,
       branch: p.headRefName, headRepo: p.headRepository?.nameWithOwner ?? null, target: p.baseRefName, baseSha: p.baseRefOid, merged: p.state === "MERGED",
       updated: Date.parse(p.updatedAt), created: Date.parse(p.createdAt), add: p.additions, del: p.deletions, files: p.changedFiles,
-      ...status(p), ...await feedback(p, login),
+      ...status(p), failing: failingChecks(p), ...await feedback(p, login),
     });
   }
   return [...rows.values()];

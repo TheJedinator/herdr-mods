@@ -113,7 +113,8 @@ export class MinePRs {
     const owed = toAnswer(pr);
     if (pr.merged) return { text: `Merged into ${pr.target}` };
     if (owed) return { text: `${owed} comment${owed === 1 ? "" : "s"} to answer`, view: "unresolved", act: true };
-    if (pr.failed) return { text: "CI failing", act: true };
+    if (pr.failed) return { text: pr.failing?.length ? `${pr.failing[0]} failing${pr.failing.length > 1 ? ` +${pr.failing.length - 1}` : ""}` : "CI failing",
+      view: pr.failing?.length ? "overview" : undefined, act: true, tip: pr.failing?.join("\n") };
     if (pr.changesRequested) return { text: "Changes requested", view: "threads", act: true };
     if (unread(pr)) return { text: "New feedback", view: "threads", act: true };
     if (pr.unresolved) return { text: `${pr.status} · ${pr.unresolved} open thread${pr.unresolved === 1 ? "" : "s"}`, view: "unresolved" };
@@ -174,7 +175,8 @@ export class MinePRs {
           .tooltip(stack.below ? `Sits on #${stack.below.number}` : 'Bottom of the stack').child(`${stack.pos}/${stack.size}`)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).tooltip(pr.branch ?? '').child(pr.branch ?? ''))
         .when(Boolean(working), e => e.child(div().flex_none().text_color(t.working).tooltip(`An agent is ${agent.status} on this branch`).child('agent')))
-        .child(h_flex().id(`${pr.url}-reason`).flex_none().rounded(4).px(4).text_color(tone)
+        .child(h_flex().id(`${pr.url}-reason`).flex_shrink().min_w(0).truncate().rounded(4).px(4).text_color(tone)
+          .when(Boolean(reason.tip), e => e.tooltip(reason.tip))
           .when(Boolean(reason.view), e => e.cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); this.open(pr, cx, reason.view); }))
           .child(reason.text))

@@ -234,3 +234,12 @@ test('a stacked PR is drawn under the PR it sits on and names its place', async 
   assert.ok(items.includes('1/2') && items.includes('2/2'));
   assert.deepEqual(f.list.list('').map(pr => pr.number), [5, 6]);
 });
+
+test('a failing PR names the check that failed, and how many more did', async () => {
+  const f = await fixture();
+  services.loadPRs = async () => [{ ...f.pr, unresolved: 0, unanswered: 0, failing: ['rspec', 'rubocop'] }];
+  f.list.refresh(f.cx); await f.done();
+  assert.ok(f.tree().includes('rspec failing +1'));
+  f.click('rspec failing +1')();
+  assert.deepEqual(f.opened, [[4, 'overview']]);
+});
