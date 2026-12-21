@@ -62,11 +62,13 @@ export async function queue(repo, { org, teams }) {
   const searches = [["you", "user-review-requested:@me"], ...teams.map((t) => [t.split("/").pop(), `team-review-requested:${t}`])];
   const fields = searches.map(([, q], i) =>
     `s${i}: search(query: ${JSON.stringify(`is:pr is:open archived:false ${q} ${scope} sort:updated-desc`)}, type: ISSUE, first: 100) { nodes { ${ROW} } }`);
-  const data = await graphql(repo, `query($me: String!) { ${fields.join("\n")} }`, { me: await viewer(repo) });
+  const me = await viewer(repo);
+  const data = await graphql(repo, `query($me: String!) { ${fields.join("\n")} }`, { me });
   const rows = new Map();
   searches.forEach(([why], i) => {
     for (const p of data[`s${i}`]?.nodes ?? []) {
-      if (!p?.number) continue;
+      // A team request on my own PR still names my team; it is not mine to review.
+      if (!p?.number || p.author?.login?.toLowerCase() === me.toLowerCase()) continue;
       const key = `${p.repository.nameWithOwner}#${p.number}`;
       const had = rows.get(key);
       if (had) { if (why === "you") had.why = "you"; continue; }
