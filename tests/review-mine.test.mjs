@@ -102,7 +102,15 @@ test('Compass is a submitted review by the exact login on this SHA, not a stale 
     return { data: { node: { [field]: page(nodes) } } };
   };
   const [row] = await loadPRs('compass');
-  assert.deepEqual([row.compass, row.activity, row.unresolved], [true, replyAt, 1]);
+  assert.deepEqual([row.compass, row.activity, row.unresolved, row.unanswered], [true, replyAt, 1, 0], 'my reply today is the last word on the thread');
+});
+
+test('an unresolved thread I replied to last is not one I owe an answer', async () => {
+  const thread = (id, ...authors) => ({ id, isResolved: false,
+    comments: page(authors.map((mine, i) => ({ createdAt: `2026-01-0${i + 1}T00:00:00Z`, state: 'SUBMITTED', viewerDidAuthor: mine }))) });
+  serve = authored([raw(1, { reviewThreads: page([thread('A', false, true), thread('B', true, false), thread('C', false)]) })]);
+  const [row] = await loadPRs(null);
+  assert.deepEqual([row.unresolved, row.unanswered], [3, 2]);
 });
 
 test('stale head, retarget, lost ownership or blocked preflight never reach a mutation', async () => {

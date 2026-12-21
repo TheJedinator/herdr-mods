@@ -65,20 +65,26 @@ async function feedback(p, compassLogin) {
     if (compassLogin && r.author?.login.toLowerCase() === compassLogin && r.commit?.oid === p.headRefOid) compass = true;
     record(r, r.submittedAt);
   }
+  let theirs = 0;
   for (const t of await all(p, "PullRequest", "reviewThreads", reviewThreads)) {
     if (!t.isResolved) unresolved++;
+    let last = null;
     for (const c of await all(t, "PullRequestReviewThread", "comments", replies)) {
-      if (c.state !== "PENDING") record(c, c.createdAt);
+      if (c.state === "PENDING") continue;
+      record(c, c.createdAt);
+      if (!last || c.createdAt >= last.createdAt) last = c;
     }
+    // My reply was the last word: the reviewer owes the next move, not me.
+    if (!t.isResolved && last && !last.viewerDidAuthor) theirs++;
   }
-  return { compass, unresolved, activity };
+  return { compass, unresolved, unanswered: theirs, activity };
 }
 
 const FIELDS = `${STATUS} baseRefOid url number title createdAt updatedAt additions deletions changedFiles headRefName headRepository { nameWithOwner } repository { nameWithOwner } ${feedbackSelection}`;
 const OPEN = connection("pullRequests", FIELDS, "states: [OPEN], orderBy: { field: UPDATED_AT, direction: DESC }, first: 20, after: $after");
 
 // Open PRs, then PRs merged in the last seven days.
-// -> [{ url, repo, number, title, head, branch, headRepo, target, merged, updated, status…, compass, unresolved, activity }]
+// -> [{ url, repo, number, title, head, branch, headRepo, target, merged, updated, status…, compass, unresolved, unanswered, activity }]
 export async function loadPRs(compassLogin, hidden = []) {
   const login = compassLogin?.trim().toLowerCase() || null;
   const since = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
