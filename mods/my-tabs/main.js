@@ -49,14 +49,14 @@ function savedPanels() {
   return {};
 }
 
-// Side panels the tab row can toggle: [id, label, icon, label width].
-const PANELS = [
-  ["files", "Files", "mods/files/file.svg", 64],
-  ["changes", "Changes", "mods/changes/changes.svg", 86],
-  ["review", "PRs", "mods/review/review.svg", 62],
-  ["worktrees", "Worktrees", "mods/workspace-chrome/git-branch.svg", 100],
+const TOOL_SIZE = 28;
+const TOOL_GAP = 2;
+const PANEL_DEFS = [
+  ["files", "Files", "mods/files/file.svg"],
+  ["changes", "Changes", "mods/changes/changes.svg"],
+  ["review", "Pull requests", "mods/review/review.svg"],
+  ["worktrees", "Worktrees", "mods/workspace-chrome/git-branch.svg"],
 ];
-const DIFF_WIDTH = 62;
 
 // The shown tab's diffr pane, if it has one.
 function diffPane() {
@@ -73,7 +73,7 @@ export default class Tabs extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (c === "review") this.togglePanel("review", cx);
+        if (["files", "changes", "review", "worktrees"].includes(c)) this.togglePanel(c, cx);
         else if (c === "diff") this.toggleDiff(cx);
       }
     });
@@ -226,8 +226,13 @@ export default class Tabs extends View {
     }
     const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "review"];
     if (findNode(root, "worktrees")) enabled.push("worktrees");
-    const shownPanels = PANELS.filter(([id]) => enabled.includes(id));
+    const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
+    const openPanel = shownPanel(panel, body);
     const diffOn = Boolean(diffPane());
+    const entries = [
+      ...PANEL_DEFS.filter(([id]) => enabled.includes(id)).map(([id, label, icon]) => ({ id, label, icon, on: openPanel === id, panel: true })),
+      { id: "diff", label: diffOn ? "Close diff" : "Diff", icon: "mods/workspace-chrome/git-compare.svg", on: diffOn },
+    ];
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
@@ -237,12 +242,8 @@ export default class Tabs extends View {
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
-    // Keep room for the active tab before giving any of it to the panels.
-    const panelWidths = shownPanels.reduce((sum, [, , , width]) => sum + width, DIFF_WIDTH);
-    const iconWidths = (shownPanels.length + 1) * 32;
-    const panelLabels = tabRoom >= 110 + panelWidths;
-    const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
-    const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
+    const toolsWidth = entries.length ? entries.length * TOOL_SIZE + (entries.length - 1) * TOOL_GAP : 0;
+    const tabWidth = tabRoom - toolsWidth;
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -292,16 +293,18 @@ export default class Tabs extends View {
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
     };
-    const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     this.syncPanel(space, panel, body, enabled, cx);
-    const panelButton = (id, label, icon) => {
-      const on = panel && !panel.hidden && body?.active === id;
-      return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-        .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
-        .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
-    };
+    const toolButton = (e) => h_flex().id(`tool-${e.id}`).size(TOOL_SIZE).flex_none().flex().items_center().justify_center().rounded(6)
+      .accessibility_label(e.label).tooltip(e.label)
+      .when(e.on, el => el.bg(t.selected).text_color(t.foreground))
+      .when(!e.on, el => el.text_color(t.muted))
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => {
+        if (e.panel) this.choosePanel(space, e.on ? null : e.id, cx);
+        else this.toggleDiff(cx);
+      })
+      .child(svg(e.icon).size(15));
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
@@ -326,13 +329,9 @@ export default class Tabs extends View {
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
+      .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center().gap(TOOL_GAP)
+        .children(entries.map(toolButton)))
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .when(panelIcons, el => shownPanels.reduce((row, [id, label, icon]) => row.child(panelButton(id, label, icon)), el)
-          .child(h_flex().id("diff").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-            .accessibility_label("Diff").when(!panelLabels, el => el.tooltip("Diff"))
-            .text_size(12.5).when(diffOn, el => el.bg(t.selected)).text_color(diffOn ? t.foreground : t.muted)
-            .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-            .on_click((_e, cx) => this.toggleDiff(cx)).child(svg("mods/workspace-chrome/git-compare.svg").size(14)).when(panelLabels, el => el.child("Diff"))))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

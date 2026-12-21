@@ -13,6 +13,15 @@ const spinner = t => svg('mods/workspace-chrome/spinner.svg').size(12).flex_none
 const button = (t, id, label, click) => h_flex().id(id).flex_none().items_center().gap(3).rounded(4).px(5).py(2)
   .text_color(t.accent).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => click(cx)).child(label);
 const key = pr => `${pr.repo}#${pr.number}`;
+
+function byRepo(rows) {
+  const groups = new Map();
+  for (const pr of rows) {
+    if (!groups.has(pr.repo)) groups.set(pr.repo, []);
+    groups.get(pr.repo).push(pr);
+  }
+  return [...groups];
+}
 const unread = pr => pr.activity && Date.parse(pr.activity) > (Date.parse(localStorage.getItem(`review.seen:${pr.url}`)) || 0);
 const ID = pr => `${pr.repo.replace(/\//g, "-")}-${pr.number}`;
 
@@ -149,8 +158,10 @@ export class MinePRs {
     return v_flex().id(pr.url).flex_none().min_w(0).gap(2).px(8).py(6).rounded(5).cursor_pointer()
       .when(sel, e => e.bg(t.selected)).hover(s => s.bg(t.hover))
       .on_click((_e, cx) => this.open(pr, cx))
-      .child(div().w_full().truncate().font_semibold().text_size(12.5).tooltip(pr.title).child(pr.title))
-      .child(div().w_full().truncate().text_size(10.5).text_color(t.dim).child(key(pr)))
+      .child(h_flex().gap(6).min_w(0)
+        .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`#${pr.number}`))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).tooltip(pr.title).child(pr.title)))
+      .when(Boolean(pr.branch), e => e.child(div().w_full().truncate().text_size(10.5).text_color(t.dim).tooltip(pr.branch).child(pr.branch)))
       .child(h_flex().gap(6).items_center().min_w(0)
         .child(h_flex().flex_none().gap(3).items_center().rounded(4).px(4).text_size(10.5)
           .text_color(reason.view ? t.blocked : t.muted)
@@ -178,7 +189,13 @@ export class MinePRs {
   // The rows the panel's keyboard walks, in drawing order and without folded ones.
   list(filter) {
     const s = this.sections(filter);
-    return [...s.attention, ...s.ready, ...(this.waiting ? s.waiting : []), ...(this.merged ? s.merged : [])];
+    return [s.attention, s.ready, this.waiting ? s.waiting : [], this.merged ? s.merged : []]
+      .flatMap(rows => byRepo(rows).flatMap(([, group]) => group));
+  }
+
+  repoHead(t, repo) {
+    return h_flex().flex_none().h(20).px(8).pt(2).items_center()
+      .child(div().min_w(0).truncate().text_size(10.5).font_medium().text_color(t.muted).tooltip(repo).child(repo));
   }
 
   heading(t, label, n, toggle, folded) {
@@ -202,10 +219,16 @@ export class MinePRs {
     for (const [label, rows, folded] of [['Needs attention', s.attention, false], ['Ready to merge', s.ready, false], ['Waiting', s.waiting, !this.waiting]]) {
       if (!rows.length) continue;
       add(this.heading(t, label, rows.length, label === 'Waiting' ? () => { this.waiting = !this.waiting; } : null, folded));
-      if (!folded) for (const pr of rows) add(this.row(t, pr, key(pr) === sel), key(pr));
+      if (!folded) for (const [repo, group] of byRepo(rows)) {
+        add(this.repoHead(t, repo));
+        for (const pr of group) add(this.row(t, pr, key(pr) === sel), key(pr));
+      }
     }
     add(button(t, 'merged', `${this.merged ? '▾' : '▸'} Recently merged · ${s.merged.length}`, cx => { this.merged = !this.merged; cx.notify(); }));
-    if (this.merged) for (const pr of s.merged) add(this.row(t, pr, key(pr) === sel), key(pr));
+    if (this.merged) for (const [repo, group] of byRepo(s.merged)) {
+      add(this.repoHead(t, repo));
+      for (const pr of group) add(this.row(t, pr, key(pr) === sel), key(pr));
+    }
     return out;
   }
 }

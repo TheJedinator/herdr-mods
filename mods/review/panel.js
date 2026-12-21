@@ -16,6 +16,15 @@ const SEL = "review.sel";
 const queueKey = (repo) => `review.queue:${repo?.repo ?? "org"}`; // localStorage: the scope's last queue
 const keyOf = (r) => `${r.repo}#${r.number}`;
 
+function byRepo(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!groups.has(r.repo)) groups.set(r.repo, []);
+    groups.get(r.repo).push(r);
+  }
+  return [...groups];
+}
+
 // The focused terminal's folder, on its space's machine.
 function here() {
   const f = focused();
@@ -184,7 +193,7 @@ export class Panel {
   // The rows this segment draws, in the order they are drawn: the keyboard walks them.
   list() {
     if (this.seg === "mine") return this.mine.list(this.texts.mine);
-    return this.groups().flatMap(([, rows]) => rows);
+    return this.groups().flatMap(([, rows]) => byRepo(rows).flatMap(([, group]) => group));
   }
 
 
@@ -234,6 +243,11 @@ export class Panel {
       .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
   }
 
+  repoHead(t, repo) {
+    return h_flex().flex_none().h(20).px(8).items_center()
+      .child(div().min_w(0).truncate().text_size(10.5).font_medium().text_color(t.muted).tooltip(repo).child(repo));
+  }
+
   // Reviewing's row: the PR, quiet labels, and the one thing that needs me — unresolved
   // threads open the conversation on them.
   row(t, r, sel) {
@@ -246,7 +260,7 @@ export class Panel {
           .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`#${r.number}`))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.title)))
         .child(div().truncate().text_size(11).text_color(t.dim)
-          .child(`${r.author}${r.draft ? " · draft" : ""}${r.fork ? " · fork" : ""} · ${r.repo}`)))
+          .child([`${r.author}${r.draft ? " · draft" : ""}${r.fork ? " · fork" : ""}`, r.branch].filter(Boolean).join(" · "))))
       .when(unread, (e) => e.child(h_flex().id(`rq-unresolved-${r.repo}-${r.number}`).flex_none().gap(2).items_center().px(5).py(1).rounded(4)
         .text_size(10.5).text_color(t.blocked).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); this.pick(r); this.open(r, cx, "unresolved"); })
@@ -325,7 +339,10 @@ export class Panel {
     else if (!rows.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches." : "Nothing waiting on you here."));
     else for (const [label, group] of this.groups()) {
       add(this.groupHead(t, label, group.length));
-      for (const r of group) add(this.row(t, r, keyOf(r) === this.sel), keyOf(r));
+      for (const [repo, rows] of byRepo(group)) {
+        add(this.repoHead(t, repo));
+        for (const r of rows) add(this.row(t, r, keyOf(r) === this.sel), keyOf(r));
+      }
     }
     // The stored or moved selection: put the row back on screen once, and keep the keyboard on it.
     const place = slots.indexOf(this.sel);

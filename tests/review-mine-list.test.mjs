@@ -43,7 +43,7 @@ const { MinePRs } = await import('../mods/review/mine-list.js');
 hooks.deregister();
 
 async function fixture() {
-  const pr = { url: 'https://github.com/o/r/pull/4', repo: 'o/r', title: 'Fix', number: 4, target: 'main', head: 'abc',
+  const pr = { url: 'https://github.com/o/r/pull/4', repo: 'o/r', title: 'Fix', number: 4, branch: 'fix-login', target: 'main', head: 'abc',
     activity: '2026-05-01', unresolved: 2, ready: true, status: 'Ready', tone: 'green', failed: true };
   const store = new Map();
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
@@ -82,6 +82,22 @@ test('attention comes first, ready second, and waiting and merged start folded',
   assert.ok(!f.tree().includes('Pending review') && !f.tree().includes('Already merged'));
   f.click('▸ Recently merged · 1')();
   assert.ok(f.tree().includes('Already merged') && f.tree().includes('▾ Recently merged · 1'));
+});
+
+test('rows group under their repo heading, and each row names its PR number and branch', async () => {
+  const f = await fixture();
+  services.loadPRs = async () => [
+    { ...f.pr, number: 4, title: 'First', branch: 'branch-one' },
+    { ...f.pr, number: 5, url: 'https://github.com/o/other/pull/5', repo: 'o/other', title: 'Second', branch: 'branch-two' },
+    { ...f.pr, number: 6, title: 'Third', branch: 'branch-three' },
+  ];
+  f.list.refresh(f.cx); await f.done();
+  const items = f.tree();
+  assert.equal(items.filter(item => item === 'o/r').length, 1, 'one repo heading for both o/r rows');
+  assert.ok(items.includes('o/other'));
+  for (const want of ['#4', 'First', 'branch-one', '#5', 'Second', 'branch-two', '#6', 'Third', 'branch-three']) {
+    assert.ok(items.includes(want), `missing ${want}`);
+  }
 });
 
 test('a row names one reason; unresolved threads open the conversation on them', async () => {

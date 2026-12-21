@@ -4,5 +4,13 @@
   "cloned_from": {
     "name": "tabs-names",
     "version": "0.1.19"
-  }
+  },
+  "palette": [
+    { "title": "Toggle Files Panel", "command": "power-tabs.files", "group": "Panels", "words": "explorer tree side panel show hide" },
+    { "title": "Toggle Git Panel", "command": "power-tabs.toggle-git", "group": "Panels", "words": "changes source control side panel show hide" },
+    { "title": "Toggle Pull Requests Panel", "command": "power-tabs.review", "group": "Panels", "words": "prs review queue github side panel show hide" },
+    { "title": "Toggle Worktrees Panel", "command": "power-tabs.worktrees", "group": "Panels", "words": "branches git side panel show hide" },
+    { "title": "Toggle Diff Pane", "command": "power-tabs.diff", "group": "Panels", "words": "diffr changes compare show hide" },
+    { "title": "Toggle File Editor", "command": "power-tabs.toggle-editor", "group": "Panels", "words": "edit file pane side show hide" }
+  ]
 }
