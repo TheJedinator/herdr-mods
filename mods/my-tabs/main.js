@@ -55,7 +55,7 @@ const PANEL_DEFS = [
   ["files", "Files", "mods/files/file.svg"],
   ["changes", "Changes", "mods/changes/changes.svg"],
   ["review", "Pull requests", "mods/review/review.svg"],
-  ["worktrees", "Worktrees", "mods/workspace-chrome/git-branch.svg"],
+  ["worktrees", "Worktrees", "mods/my-worktrees/tree.svg"],
 ];
 
 // The shown tab's diffr pane, if it has one.

@@ -360,7 +360,7 @@ export default class Tabs extends View {
         click: (_e, cx) => this.togglePanel("changes", cx) },
       { id: "prs", label: "Pull requests", icon: "mods/review/review.svg", on: openPanel === "prs",
         click: (_e, cx) => this.togglePanel("prs", cx) },
-      { id: "worktrees", label: "Worktrees", icon: "mods/workspace-chrome/git-branch.svg", on: openPanel === "worktrees",
+      { id: "worktrees", label: "Worktrees", icon: "mods/my-worktrees/tree.svg", on: openPanel === "worktrees",
         click: (_e, cx) => this.togglePanel("worktrees", cx) },
       findNode(body, "inbox") && { id: "inbox", label: "Inbox", icon: "mods/inbox/inbox.svg", on: openPanel === "inbox",
         click: (_e, cx) => this.togglePanel("inbox", cx) },
