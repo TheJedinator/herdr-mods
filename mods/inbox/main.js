@@ -5,7 +5,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, spaces, shared, setShared, theme, run, exec } from "herdr";
-import { SECTIONS, finish, isDismissed, slackItems, inboxItems, counts } from "./items.js";
+import { SECTIONS, finish, isDismissed, slackItems, inboxItems, counts, signature, visibleItems } from "./items.js";
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -37,7 +37,7 @@ export default class Inbox extends View {
 
   get filter() { return shared("inbox.filter") ?? "all"; }
 
-  items() {
+  rawItems() {
     const st = shared("inbox.settings") ?? {};
     const tabs = new Map(spaces().flatMap((s) => s.tabs.map((t) => [t.id, t])));
     return inboxItems({
@@ -51,25 +51,38 @@ export default class Inbox extends View {
     });
   }
 
-  actionsFor(i) {
-    if (i.group !== "slack") return [];
+  actionsFor(i, snoozeLabel) {
+    const snooze = i.ticked || i.dismissible ? [] : [{ label: `Snooze ${snoozeLabel}`, tooltip: `Hide until ${snoozeLabel} or until this changes`, run: () => this.snooze(i) }];
+    if (i.group !== "slack") return snooze;
     if (i.ticked) return [{ label: "Undo", run: () => slackAction("untick", [i.permalink]) }];
     if (i.ask) return [
       { label: "Done", primary: true, run: () => slackAction("tick", [i.permalink]) },
       { label: "Skip", run: () => slackAction("skip", [i.permalink]) },
+      ...snooze,
     ];
-    return [{ label: "Seen", run: () => slackAction("tick", [i.permalink]) }];
+    return [{ label: "Seen", run: () => slackAction("tick", [i.permalink]) }, ...snooze];
+  }
+
+  snooze(i) {
+    const now = Date.now(), min = shared("inbox.settings")?.snoozeMin ?? 240;
+    const kept = Object.fromEntries(Object.entries(shared("inbox.snoozed") ?? {}).filter(([, s]) => s.until > now));
+    setShared("inbox.snoozed", { ...kept, [i.key]: { until: now + min * 60_000, sig: signature(i) } });
   }
 
   render() {
     const t = theme();
-    const all = this.items();
+    const now = Date.now(), snoozed = shared("inbox.snoozed") ?? {};
+    const raw = this.rawItems();
+    const all = visibleItems(raw, snoozed, now);
     const n = counts(all);
+    const nSnoozed = raw.length - all.length;
     const filter = this.filter;
     const slack = shared("inbox.slack") ?? {};
     const st = shared("inbox.settings") ?? {};
     const slackOn = st.slack?.enabled === true, every = st.slack?.everyMin ?? 60;
     const ghEvery = st.github?.everyMin ?? 3, harness = st.llm?.harness ?? "yukon";
+    const snoozeMin = st.snoozeMin ?? 240;
+    const snoozeLabel = snoozeMin < 60 ? `${snoozeMin}m` : `${snoozeMin / 60}h`;
     const stop = (_e, cx) => cx.stop_propagation();
 
     const chip = (f) => {
@@ -82,7 +95,7 @@ export default class Inbox extends View {
 
     const button = (a, key) => div().id(key).px(9).py(3).rounded(5).text_size(11.5).font_medium().border_1()
       .border_color(a.primary ? t.solid : t.border).bg(a.primary ? t.solid : t.raised).text_color(a.primary ? t.solid_foreground : t.foreground)
-      .hover((s) => s.opacity(0.85)).on_mouse_down("left", stop)
+      .hover((s) => s.opacity(0.85)).on_mouse_down("left", stop).tooltip(a.tooltip ?? a.label)
       .on_click((_e, cx) => { cx.stop_propagation(); a.run(); cx.notify(); }).child(a.label);
 
     const openItem = (i) => {
@@ -92,7 +105,7 @@ export default class Inbox extends View {
     };
 
     const row = (i) => {
-      const actions = this.actionsFor(i);
+      const actions = this.actionsFor(i, snoozeLabel);
       return h_flex().id(i.key).w_full().px(14).py(9).gap(10).items_start().border_b(1).border_color(t.border)
         .hover((s) => s.bg(t.hover)).on_click(() => openItem(i)).opacity(i.ticked ? 0.6 : 1)
         .child(div().w(50).flex_none().mt(1).py(2).rounded(4).bg(t.raised).text_color(t[i.tone] ?? t.muted).text_size(10).font_semibold().text_center().child(i.kind))
@@ -111,7 +124,7 @@ export default class Inbox extends View {
     const heading = (name) => div().px(14).pt(10).pb(4).text_size(11).font_medium().text_color(t.dim).child(name);
     let body;
     if (filter === "slack" && slackOn) {
-      const s = slackItems(slack);
+      const s = visibleItems(slackItems(slack), snoozed, now);
       const asks = s.filter((i) => i.ask && !i.ticked), fyi = s.filter((i) => !i.ask && !i.ticked), ticked = s.filter((i) => i.ticked);
       body = [
         ...(asks.length ? [heading(`WAITING ON YOU · ${asks.length}`), ...asks.map(row)] : []),
@@ -138,7 +151,9 @@ export default class Inbox extends View {
       .child(v_flex().flex_none().px(14).pt(10).pb(8).gap(8).border_b(1).border_color(t.border)
         .child(h_flex().gap(8).items_center()
           .child(div().font_semibold().child("Inbox"))
-          .child(div().text_size(11).text_color(t.dim).child(`${all.length} open`)))
+          .child(div().text_size(11).text_color(t.dim).child(`${all.length} open`))
+          .when(nSnoozed > 0, (el) => el.child(div().id("inbox-wake").ml_auto().text_size(11).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+            .tooltip("Show snoozed items again").on_click(() => setShared("inbox.snoozed", {})).child(`${nSnoozed} snoozed · Wake`))))
         .child(h_flex().gap(4).flex_wrap().children(FILTERS.filter((f) => f.id !== "slack" || slackOn).map(chip))))
       // Slack not connected: say how to connect it, or turn the sweep off, instead of a red error.
       .when(slackOn && Boolean(slack.notConnected) && (filter === "all" || filter === "slack"), (el) => el.child(v_flex().flex_none().px(14).py(10).gap(6)

@@ -4,7 +4,7 @@ import { invocation, fromText, parseOutput } from '../mods/inbox-status/llm.js';
 import { slackPrompt, emptyState, merge, apply, publish } from '../mods/inbox-status/slack.js';
 import { withDefaults, patch, inHours } from '../mods/inbox-status/settings.js';
 import { ciState, snippet } from '../mods/inbox-status/github.js';
-import { finish, isDismissed, agentItems, githubItems, slackItems, inboxItems, counts } from '../mods/inbox/items.js';
+import { finish, isDismissed, agentItems, githubItems, slackItems, inboxItems, counts, signature, isSnoozed, visibleItems } from '../mods/inbox/items.js';
 
 test('yukon driver: archived, json, auto, model, optional agent, no prompt on argv', () => {
   const { bin, args } = invocation({ harness: 'yukon', model: 'ws-llm-gateway/deepseek', agent: 'inbox' });
@@ -198,4 +198,16 @@ test('inboxItems includes open Slack asks only, and counts by group', () => {
   const all = inboxItems({ agents: [{ address: 'a', status: 'blocked', space_name: 'S', tab_name: 'T' }], github: {}, slack, slackEnabled: false });
   assert.deepEqual(all.map((i) => i.kind), ['AGENT']);
   assert.deepEqual(counts(items), { all: 1, agents: 0, slack: 1, github: 0 });
+});
+
+test('snooze hides an item until its time, or wakes early when the item changes', () => {
+  const now = 1_000_000;
+  const ci = githubItems({ prs: [{ number: 9, url: 'u9', title: 'T', spaceName: 'S', ci: 'fail', failed: [{ name: 'approval' }] }] })[0];
+  const snoozed = { [ci.key]: { until: now + 60_000, sig: signature(ci) } };
+  assert.equal(isSnoozed(ci, snoozed, now), true);
+  assert.equal(isSnoozed(ci, snoozed, now + 60_000), false);
+  assert.deepEqual(visibleItems([ci], snoozed, now), []);
+  const changed = githubItems({ prs: [{ number: 9, url: 'u9', title: 'T', spaceName: 'S', ci: 'fail', failed: [{ name: 'tests' }] }] })[0];
+  assert.equal(isSnoozed(changed, snoozed, now), false);
+  assert.equal(isSnoozed(ci, {}, now), false);
 });

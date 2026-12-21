@@ -63,3 +63,19 @@ export function counts(items) {
   for (const i of items) out[i.group] += 1;
   return out;
 }
+
+// What the item says now. A snooze ends early when this changes (another check fails, the ask closes).
+export function signature(i) {
+  if (i.group === "github") return `${i.kind}:${i.title}:${i.url}`;
+  if (i.group === "slack") return `${i.ticked ? "closed" : "open"}:${i.title}:${i.permalink}`;
+  return `${i.kind}:${i.title}:${i.body}`;
+}
+
+export function isSnoozed(i, snoozed, now) {
+  const s = snoozed?.[i.key];
+  return Boolean(s && s.until > now && s.sig === signature(i));
+}
+
+export function visibleItems(items, snoozed, now) {
+  return items.filter((i) => !isSnoozed(i, snoozed, now));
+}

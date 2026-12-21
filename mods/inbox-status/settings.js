@@ -8,6 +8,7 @@ export const DEFAULTS = {
   llm: { harness: "yukon", model: "ws-llm-gateway/fireworks-deepseek-v4.1-flash-1214", agent: "" },
   github: { enabled: true, everyMin: 3, reviews: "direct" },
   slack: { enabled: false, everyMin: 60, hours: [9, 19] },
+  snoozeMin: 240,
 };
 
 const isObject = (v) => v && typeof v === "object" && !Array.isArray(v);
