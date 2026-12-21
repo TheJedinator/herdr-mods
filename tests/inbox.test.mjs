@@ -6,27 +6,24 @@ import { withDefaults, patch, inHours } from '../mods/inbox-status/settings.js';
 import { ciState, snippet } from '../mods/inbox-status/github.js';
 import { finish, isDismissed, agentItems, githubItems, slackItems, inboxItems, counts } from '../mods/inbox/items.js';
 
-test('yukon driver: archived, json, auto, model, optional agent, prompt last', () => {
-  const { bin, args } = invocation({ harness: 'yukon', model: 'ws-llm-gateway/deepseek', agent: 'inbox' }, 'PROMPT');
+test('yukon driver: archived, json, auto, model, optional agent, no prompt on argv', () => {
+  const { bin, args } = invocation({ harness: 'yukon', model: 'ws-llm-gateway/deepseek', agent: 'inbox' });
   assert.equal(bin, 'yukon');
-  assert.deepEqual(args.slice(0, 7), ['run', '--archived', '--format', 'json', '--auto', '--model', 'ws-llm-gateway/deepseek']);
-  assert.deepEqual(args.slice(7, 9), ['--agent', 'inbox']);
-  assert.equal(args.at(-1), 'PROMPT');
-  assert.ok(args.includes('--'));
+  assert.deepEqual(args, ['run', '--archived', '--format', 'json', '--auto', '--model', 'ws-llm-gateway/deepseek', '--agent', 'inbox']);
 });
 
 test('pi driver: provider and model split, MCPLocker tools only, no session', () => {
-  const { bin, args } = invocation({ harness: 'pi', model: 'litellm/fireworks-deepseek-v4.1-flash-1214' }, 'P');
+  const { bin, args } = invocation({ harness: 'pi', model: 'litellm/fireworks-deepseek-v4.1-flash-1214' });
   assert.equal(bin, 'pi');
   assert.ok(args.includes('--no-session'));
   assert.ok(args.includes('--no-context-files'));
   assert.deepEqual(args.slice(args.indexOf('--provider'), args.indexOf('--provider') + 4), ['--provider', 'litellm', '--model', 'fireworks-deepseek-v4.1-flash-1214']);
   assert.equal(args[args.indexOf('--tools') + 1], 'mcplocker_search_tools,mcplocker_invoke_tool');
-  assert.equal(args.at(-1), 'P');
+  assert.equal(args.at(-1), 'mcplocker_search_tools,mcplocker_invoke_tool');
 });
 
 test('unknown harness fails clearly', () => {
-  assert.throws(() => invocation({ harness: 'nope' }, 'x'), /unknown harness "nope"/);
+  assert.throws(() => invocation({ harness: 'nope' }), /unknown harness "nope"/);
 });
 
 test('fromText accepts bare JSON, fenced JSON or JSON inside prose', () => {

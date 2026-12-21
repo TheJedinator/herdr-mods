@@ -3,6 +3,7 @@
 // sweep through a configurable harness (Yukon or Pi). Other mods read shared "inbox.*" state.
 // Adapted from digitaltracer/herdr-plugins cc-status (MIT), trimmed to the Inbox and harness-neutral.
 
+import * as fs from "fs/promises";
 import { View, div } from "gpui-kit";
 import { agents, spaces, panes, exec, hc, shared, setShared, notify, nextCommand, appHome } from "herdr";
 import { invocation, parseOutput } from "./llm.js";
@@ -194,13 +195,17 @@ export default class InboxStatus extends View {
     }
   }
 
-  // One headless run through the configured harness: prompt in, parsed JSON out.
+  // Herdr's exec does not read the shell's PATH, so run the harness through an interactive login
+  // shell: mise's shims (and the node they need) come from the user's zsh profile. The prompt goes
+  // in on stdin: Yukon's CLI is killed by SIGKILL when the prompt is a long argv entry.
   async ask(prompt, timeout) {
     const dir = `${appHome()}/data/inbox`;
-    await exec("mkdir", ["-p", dir]);
+    await fs.mkdir(dir, { recursive: true });
+    const promptPath = `${dir}/prompt.txt`;
+    await fs.writeFile(promptPath, prompt);
     const cfg = this.settings.llm;
-    const { bin, args } = invocation(cfg, prompt);
-    const r = await exec(bin, args, { cwd: dir, timeout });
+    const { bin, args } = invocation(cfg);
+    const r = await exec("/bin/zsh", ["-lic", 'p="$1"; shift; exec "$@" < "$p"', "sh", promptPath, bin, ...args], { cwd: dir, timeout });
     if (r.code !== 0) throw new Error(String(r.stderr || r.stdout || `${bin} exited ${r.code}`).trim().split("\n")[0].slice(0, 160));
     return parseOutput(cfg.harness, r.stdout);
   }

@@ -1,10 +1,11 @@
 // Headless LLM runs through a configurable harness. Settings choose `llm.harness` ("yukon" or "pi").
-// Each driver names the binary and argv for one prompt; the reply is the harness's own event stream,
-// parsed to the last assistant text and then to JSON.
+// Each driver names the binary and argv; the prompt arrives on stdin (Yukon's CLI is killed when the
+// prompt is a long argv entry). The reply is the harness's own event stream, parsed to the last
+// assistant text and then to JSON.
 
 const PI_TOOLS = "mcplocker_search_tools,mcplocker_invoke_tool";
 
-export function invocation(cfg, prompt) {
+export function invocation(cfg) {
   const harness = cfg?.harness ?? "yukon";
   const model = String(cfg?.model ?? "");
   const agent = String(cfg?.agent ?? "");
@@ -13,7 +14,6 @@ export function invocation(cfg, prompt) {
       "run", "--archived", "--format", "json", "--auto",
       ...(model ? ["--model", model] : []),
       ...(agent ? ["--agent", agent] : []),
-      "--", prompt,
     ] };
   }
   if (harness === "pi" || harness === "wally") {
@@ -25,7 +25,6 @@ export function invocation(cfg, prompt) {
       ...(provider ? ["--provider", provider] : []),
       ...(id ? ["--model", id] : []),
       "--tools", PI_TOOLS,
-      "--", prompt,
     ] };
   }
   throw new Error(`unknown harness "${harness}" (use yukon or pi)`);
