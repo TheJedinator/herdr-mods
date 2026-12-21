@@ -20,7 +20,7 @@ globalThis.reviewMineExec = async (_bin, args) => {
 const hooks = registerHooks({ resolve(name, ctx, next) {
   return name === 'herdr' ? { url: 'data:text/javascript,export const exec = globalThis.reviewMineExec', shortCircuit: true } : next(name, ctx);
 } });
-const { loadPRs, mergePR, prState } = await import('../mods/review/mine.js');
+const { loadPRs, mergePR, prState, setAutoMerge } = await import('../mods/review/mine.js');
 hooks.deregister();
 delete globalThis.reviewMineExec;
 
@@ -206,4 +206,25 @@ test('the row keeps the names of failing checks, not passing or pending ones', a
     { __typename: 'CheckRun', name: 'build', conclusion: null }, { __typename: 'StatusContext', context: 'ci/legacy', state: 'ERROR' }];
   serve = authored([raw(1, { ...ci('FAILURE'), checkRuns: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: contexts } } } }] } })]);
   assert.deepEqual((await loadPRs(null))[0].failing, ['rspec', 'ci/legacy']);
+});
+
+test('auto-merge turns on only at the confirmed head, with an allowed method, and turns off', async () => {
+  const repoFields = { viewerDefaultMergeMethod: 'MERGE', mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: false, autoMergeAllowed: true };
+  const writes = [];
+  const serveWith = (fields) => (query, vars) => {
+    if (query.startsWith('query')) return found(raw(1, { repository: { nameWithOwner: 'upstream/repo', ...repoFields }, ...fields }));
+    writes.push([query.match(/(enable|disable)PullRequestAutoMerge/)[0], vars]);
+    return { data: {} };
+  };
+  serve = serveWith({ headRefOid: 'new' });
+  await assert.rejects(setAutoMerge(selected, true), /changed/i);
+  serve = serveWith({});
+  assert.match(await setAutoMerge(selected, true), /squash/);
+  assert.deepEqual(writes.pop(), ['enablePullRequestAutoMerge', { id: 'PR1', head, method: 'SQUASH' }]);
+  serve = serveWith({ autoMergeRequest: { enabledAt: today } });
+  await setAutoMerge(selected, false);
+  assert.deepEqual(writes.pop(), ['disablePullRequestAutoMerge', { id: 'PR1' }]);
+  serve = serveWith({ repository: { nameWithOwner: 'upstream/repo', ...repoFields, autoMergeAllowed: false } });
+  await assert.rejects(setAutoMerge(selected, true), /does not allow/);
+  assert.equal(writes.length, 0);
 });

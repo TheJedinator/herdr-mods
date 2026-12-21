@@ -118,7 +118,7 @@ export class MinePRs {
     if (pr.changesRequested) return { text: "Changes requested", view: "threads", act: true };
     if (unread(pr)) return { text: "New feedback", view: "threads", act: true };
     if (pr.unresolved) return { text: `${pr.status} · ${pr.unresolved} open thread${pr.unresolved === 1 ? "" : "s"}`, view: "unresolved" };
-    return { text: pr.status, ready: pr.ready };
+    return { text: pr.autoMerge && !pr.ready ? `${pr.status} · merges when ready` : pr.status, ready: pr.ready };
   }
 
   // The row's secondary actions, in the order they matter.

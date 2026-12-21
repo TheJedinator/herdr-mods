@@ -3,7 +3,7 @@ import { v_flex, h_flex, TextareaState, Textarea, TextView, Scrollbar, ScrollHan
 import { exec, agents, focused, theme, settings, props, hc, shared, setShared, run, layout } from "herdr";
 import { READ, git, diffRows, numstat, msg, ago, fetchPull, hasCommit, pullRef } from "./lib.js";
 import * as host from "./hosting.js";
-import { prState, mergePR, updateBranch, setDraft, deleteBranch } from "./mine.js";
+import { prState, mergePR, updateBranch, setDraft, deleteBranch, setAutoMerge } from "./mine.js";
 import { repairOrPick } from "./agents.js";
 import { checkout, localBranch, openDiffr, openSpace, spaceAt, worktreeOf } from "./checkout.js";
 import { tokenize, languageOf } from "./highlight.js";
@@ -767,6 +767,10 @@ export class Review {
       p.behind && this.button(t, "rv-update-branch", "Update branch",
         (cx) => this.act("Update branch", () => updateBranch(this.repo, p.id, p.head), cx, (cx) => this.loadRequest(cx)),
         { disabled: busy, tooltip: `Merge ${this.refs?.baseRef ?? this.r.target} into this branch on GitHub` }),
+      p.canAutoMerge && !p.ready && !p.draft && this.button(t, "rv-auto-merge", p.autoMerge ? "Turn off auto-merge" : "Merge when ready",
+        (cx) => this.act(p.autoMerge ? "Turn off auto-merge" : "Merge when ready",
+          () => setAutoMerge({ repo: this.r.repo, number: this.r.number, url: this.r.url, head: p.head }, !p.autoMerge), cx, (cx) => this.loadRequest(cx)),
+        { disabled: busy, tooltip: p.autoMerge ? "Stop GitHub from merging this PR on its own" : `GitHub merges ${p.head.slice(0, 8)} once checks and reviews pass` }),
       this.button(t, "rv-draft", p.draft ? "Ready for review" : "Convert to draft",
         (cx) => this.act(p.draft ? "Ready for review" : "Convert to draft", () => setDraft(this.repo, p.id, !p.draft), cx, (cx) => this.loadRequest(cx)),
         { disabled: busy }),

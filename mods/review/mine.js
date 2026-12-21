@@ -5,7 +5,7 @@ const graphql = (query, vars, hidden) => gql(null, query, vars, hidden);
 
 const PAGE = "pageInfo { hasNextPage endCursor }";
 const STATUS = `id state headRefOid baseRefName isDraft isInMergeQueue isMergeQueueEnabled mergeable mergeStateStatus reviewDecision
-  reviewRequests(first: 1) { totalCount }
+  reviewRequests(first: 1) { totalCount } autoMergeRequest { enabledAt }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }`;
 
 function status(p) {
@@ -113,7 +113,7 @@ export async function loadPRs(compassLogin, hidden = []) {
       url: p.url, repo: p.repository.nameWithOwner, number: p.number, title: p.title, head: p.headRefOid,
       branch: p.headRefName, headRepo: p.headRepository?.nameWithOwner ?? null, target: p.baseRefName, baseSha: p.baseRefOid, merged: p.state === "MERGED",
       updated: Date.parse(p.updatedAt), created: Date.parse(p.createdAt), add: p.additions, del: p.deletions, files: p.changedFiles,
-      ...status(p), failing: failingChecks(p), ...await feedback(p, login),
+      ...status(p), failing: failingChecks(p), autoMerge: Boolean(p.autoMergeRequest), ...await feedback(p, login),
     });
   }
   return [...rows.values()];
@@ -150,6 +150,28 @@ export async function mergePR(pr) {
   return `Merged ${pr.repo}#${pr.number}`;
 }
 
+// Turns auto-merge on or off for my PR, at the head I confirmed. On: GitHub merges with the
+// repository's default method once checks and reviews allow it.
+export async function setAutoMerge(pr, on) {
+  const p = await pull(pr, `${STATUS} repository { viewerDefaultMergeMethod mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed autoMergeAllowed }`);
+  if (p.state !== "OPEN") throw new Error("The PR is no longer open.");
+  if (!on) {
+    if (!p.autoMergeRequest) return "Auto-merge is already off";
+    await graphql(`mutation Off($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { id } } }`, { id: p.id });
+    return "Auto-merge off";
+  }
+  if (!pr.head || p.headRefOid !== pr.head) throw new Error("PR head changed. Refresh and confirm the new revision.");
+  const r = p.repository;
+  if (!r.autoMergeAllowed) throw new Error("This repository does not allow auto-merge.");
+  const methods = { MERGE: r.mergeCommitAllowed, SQUASH: r.squashMergeAllowed, REBASE: r.rebaseMergeAllowed };
+  const method = methods[r.viewerDefaultMergeMethod] ? r.viewerDefaultMergeMethod : Object.keys(methods).find(m => methods[m]);
+  if (!method) throw new Error("The repository has no enabled merge method.");
+  await graphql(`mutation On($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+    enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method }) { pullRequest { id } } }`,
+    { id: p.id, head: pr.head, method });
+  return `Auto-merge on: ${method.toLowerCase()} when ready`;
+}
+
 // ---- one PR's state for its tab (any author, any host) ----
 
 const CHECK = { SUCCESS: "success", NEUTRAL: "success", SKIPPED: "skipped", FAILURE: "failed", ERROR: "failed", TIMED_OUT: "failed",
@@ -161,7 +183,7 @@ export async function prState(repo, n) {
   const [owner, name] = repo.repo.split("/");
   // shortcut: the first 100 checks and 30 reviewers; page them if a PR ever has more.
   const d = await gql(repo, `query PRState($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {
-    pullRequest(number: $n) { ${STATUS} viewerDidAuthor isCrossRepository headRefName headRepository { nameWithOwner } headRef { id target { oid } }
+    pullRequest(number: $n) { ${STATUS} viewerDidAuthor isCrossRepository repository { autoMergeAllowed } headRefName headRepository { nameWithOwner } headRef { id target { oid } }
       requested: reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } ... on Bot { login } ... on Team { slug organization { login } } } } }
       latestReviews(first: 30) { nodes { state author { login } } }
       checks: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename
@@ -183,6 +205,7 @@ export async function prState(repo, n) {
   return {
     id: p.id, mine: p.viewerDidAuthor, open: p.state === "OPEN", merged: p.state === "MERGED", draft: p.isDraft,
     behind: p.mergeStateStatus === "BEHIND", head: p.headRefOid, ...status(p),
+    autoMerge: Boolean(p.autoMergeRequest), canAutoMerge: Boolean(p.repository?.autoMergeAllowed) && !p.isMergeQueueEnabled,
     reviewers: [...reviewers].map(([login, state]) => ({ login, state })), checks,
     fork: p.isCrossRepository, headRepo: p.headRepository?.nameWithOwner ?? null, branch: p.headRefName,
     // The branch can go only while it still points at the PR's head: nothing was pushed after.
