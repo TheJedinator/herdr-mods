@@ -1,29 +1,22 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, ScrollHandle, Popover } from "gpui-base";
 import { focused, spaces, panes, theme, run, shared, setShared, notify, window, checking } from "herdr";
-import { repoAt, msg, prMeta, matcher, prFields } from "./lib.js";
+import { repoAt, msg, ago, matcher, prFields } from "./lib.js";
 import * as host from "./hosting.js";
 import { reviewScope, POLL_MS } from "./config.js";
 import { parse, rewrite, PICKERS, PEOPLE, picked, hasToken, toggle } from "./filters.js";
 import { MinePRs } from "./mine-list.js";
 import { prefetch } from "./clones.js";
+import { triage, waitingOnMe } from "./triage.js";
 import { openCommand } from "./open.js";
 
 const ICONS = "mods/workspace-chrome";
 const CI = (t) => ({ success: t.ansi2, failed: t.ansi1, running: t.working, pending: t.dim });
 const SEEN = "review.seen"; // shared: keys of in-scope PRs already announced
 const SEL = "review.sel";
+const UNFOLDED = "review.unfolded"; // localStorage: triage groups the user opened (or folded: "-key")
 const queueKey = (repo) => `review.queue:${repo?.repo ?? "org"}`; // localStorage: the scope's last queue
 const keyOf = (r) => `${r.repo}#${r.number}`;
-
-function byRepo(rows) {
-  const groups = new Map();
-  for (const r of rows) {
-    if (!groups.has(r.repo)) groups.set(r.repo, []);
-    groups.get(r.repo).push(r);
-  }
-  return [...groups];
-}
 
 // The focused terminal's folder, on its space's machine.
 function here() {
@@ -49,6 +42,7 @@ export class Panel {
     this.mine = new MinePRs(this);
     this.quals = []; this.seq = 0; this.menu = null; // menu: the open picker's id
     this.advanced = false; // the filter pickers, folded away until asked for
+    try { this.unfolded = new Set(JSON.parse(localStorage.getItem(UNFOLDED) ?? "[]")); } catch { this.unfolded = new Set(); }
     this.texts = { mine: "", reviewing: "" };
     this.seen = new Set(); // segments whose stored selection the next render should reveal
     this.scroll = ScrollHandle.new();
@@ -150,9 +144,10 @@ export class Panel {
     cx.spawn(async (cx) => {
       try {
         const scope = await reviewScope();
-        const rows = quals.length ? await host.search(repo, quals, scope) : await host.queue(repo, scope);
+        const [rows, members] = await Promise.all([
+          quals.length ? host.search(repo, quals, scope) : host.queue(repo, scope), host.teamMembers(repo, scope.teams)]);
         if (seq !== this.seq) return;
-        this.scope = scope;
+        this.scope = scope; this.members = members;
         this.rows = rows; this.error = null; this.loaded = true;
         if (!quals.length) {
           localStorage.setItem(queueKey(repo), JSON.stringify(rows));
@@ -163,20 +158,20 @@ export class Panel {
     });
   }
 
-  // New in-scope requests anywhere in the org: a notification for each (the first run only
-  // records what's already there).
+  // New requests anywhere in the org that land in an open triage group: a notification for
+  // each (the first run only records what's already there).
   watch(cx) {
     cx.spawn(async () => {
       try {
         const scope = await reviewScope();
         if (!scope.org) return;
-        const all = await host.queue(null, scope);
+        const [all, members] = await Promise.all([host.queue(null, scope), host.teamMembers(null, scope.teams)]);
         const seen = shared(SEEN);
         const keys = all.map((r) => `${r.repo}#${r.number}`);
         if (Array.isArray(seen)) {
           const known = new Set(seen);
-          const fresh = all.filter((r) => !known.has(`${r.repo}#${r.number}`));
-          for (const r of fresh.slice(0, 5)) await this.announce(r, `Review requested${r.why === "you" ? "" : ` (${r.why})`}: #${r.number}`, "info");
+          const fresh = all.filter((r) => !known.has(`${r.repo}#${r.number}`) && waitingOnMe([r], members));
+          for (const r of fresh.slice(0, 5)) await this.announce(r, `Review requested${r.why === "you" ? "" : ` by ${r.author}`}: #${r.number}`, "info");
         }
         setShared(SEEN, keys);
       } catch { /* offline: next time */ }
@@ -193,20 +188,24 @@ export class Panel {
   // The rows this segment draws, in the order they are drawn: the keyboard walks them.
   list() {
     if (this.seg === "mine") return this.mine.list(this.texts.mine);
-    return this.groups().flatMap(([, rows]) => byRepo(rows).flatMap(([, group]) => group));
+    return this.groups().flatMap((g) => (this.isOpen(g) ? g.rows : []));
   }
 
-
-  // Reviewing's rows in two kinds of group: asked of me by name, then asked of a team. A
-  // search's rows name no requester, so they come last, under their own heading.
+  // Reviewing's rows by what they ask of me (triage.js). A search names no requester, so its
+  // rows stay in one group, in GitHub's order.
   groups() {
-    const direct = [], teams = new Map();
-    for (const r of this.matching()) {
-      if (r.why === "you") { direct.push(r); continue; }
-      const why = r.why || "search results";
-      if (teams.has(why)) teams.get(why).push(r); else teams.set(why, [r]);
-    }
-    return [["For you", direct], ...[...teams].map(([why, rows]) => [why, rows])].filter(([, rows]) => rows.length);
+    const rows = this.matching();
+    if (this.quals.length) return rows.length ? [{ key: "results", label: "Search results", rows }] : [];
+    return triage(rows, this.members);
+  }
+
+  // A folded group opens on click and stays open; an open one can fold.
+  isOpen(g) { return g.folded ? this.unfolded.has(g.key) : !this.unfolded.has(`-${g.key}`); }
+
+  toggleGroup(g) {
+    const k = g.folded ? g.key : `-${g.key}`;
+    if (this.unfolded.has(k)) this.unfolded.delete(k); else this.unfolded.add(k);
+    localStorage.setItem(UNFOLDED, JSON.stringify([...this.unfolded]));
   }
 
   // The selection moved: remember it, place the keyboard, and reveal the row next frame.
@@ -236,37 +235,45 @@ export class Panel {
     return rows.find((r) => keyOf(r) === this.sel) ?? rows[0] ?? null;
   }
 
-  // A group's heading: the kind of request, then how many.
-  groupHead(t, label, n) {
-    return h_flex().h(24).flex_none().px(8).gap(4).items_center().mt(2)
-      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(label.toUpperCase()))
-      .child(div().flex_none().text_size(10).text_color(t.dim).child(String(n)));
+  // A group's heading. Open groups read as section titles; folded ones are a quiet line that
+  // says how many wait behind it, so the noise is counted but never drawn.
+  groupHead(t, g, open) {
+    const quiet = g.folded && !open;
+    return h_flex().id(`rq-group-${g.key}`).h(quiet ? 24 : 28).flex_none().px(8).gap(6).items_center().rounded(5)
+      .when(!quiet, (e) => e.mt(6)).cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(Boolean(g.hint), (e) => e.tooltip(g.hint))
+      .on_click((_e, cx) => { this.toggleGroup(g); cx.notify(); })
+      .child(div().w(8).flex_none().text_size(9).text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(div().flex_1().min_w(0).truncate().text_size(quiet ? 11.5 : 12).when(!quiet, (e) => e.font_semibold())
+        .text_color(quiet ? t.muted : t.foreground).child(g.label))
+      .child(div().flex_none().text_size(11).text_color(quiet ? t.dim : t.muted).child(String(g.rows.length)));
   }
 
-  repoHead(t, repo) {
-    return h_flex().flex_none().h(20).px(8).items_center()
-      .child(div().min_w(0).truncate().text_size(10.5).font_medium().text_color(t.muted).tooltip(repo).child(repo));
-  }
-
-  // Reviewing's row: the PR, quiet labels, and the one thing that needs me — unresolved
-  // threads open the conversation on them.
+  // Reviewing's row: the title first, then who, where and how big, so a glance says whether
+  // it fits the next ten minutes. The right edge holds unresolved threads (they open the
+  // conversation) or checks that aren't green. Neither is my task, so neither is red.
   row(t, r, sel) {
     const unread = r.unresolved > 0;
-    return h_flex().id(`rq-${r.repo}-${r.number}`).h(42).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
+    const where = this.repo ? null : r.repo.split("/").pop();
+    const size = r.add != null ? `+${r.add} −${r.del}` : null;
+    const ci = r.ci && r.ci !== "success" ? r.ci : null;
+    return h_flex().id(`rq-${r.repo}-${r.number}`).flex_none().px(8).py(6).gap(8).items_center().rounded(6).cursor_pointer()
       .when(sel, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.pick(r); this.open(r, cx); })
-      .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(h_flex().gap(6).min_w(0)
-          .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`#${r.number}`))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.title)))
-        .child(div().truncate().text_size(11).text_color(t.dim)
-          .child([`${r.author}${r.draft ? " · draft" : ""}${r.fork ? " · fork" : ""}`, r.branch].filter(Boolean).join(" · "))))
-      .when(unread, (e) => e.child(h_flex().id(`rq-unresolved-${r.repo}-${r.number}`).flex_none().gap(2).items_center().px(5).py(1).rounded(4)
-        .text_size(10.5).text_color(t.blocked).cursor_pointer().hover((s) => s.bg(t.hover))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().gap(6).min_w(0).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).tooltip(r.title).child(r.title)))
+        .child(h_flex().gap(6).min_w(0).text_size(11).text_color(t.dim)
+          .child(div().flex_none().text_color(t.muted).child(r.author))
+          .when(Boolean(where), (e) => e.child(div().min_w(0).truncate().child(where)))
+          .child(div().flex_none().child(`#${r.number}`))
+          .when(Boolean(size), (e) => e.child(div().flex_none().child(size)))
+          .when(Boolean(r.updated), (e) => e.child(div().flex_none().child(ago(r.updated))))))
+      .when(unread, (e) => e.child(div().id(`rq-unresolved-${r.repo}-${r.number}`).flex_none().px(6).py(1).rounded(4)
+        .text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Open the unresolved threads")
         .on_click((_e, cx) => { cx.stop_propagation(); this.pick(r); this.open(r, cx, "unresolved"); })
-        .child(`◆${r.unresolved}`).child(div().text_size(10).child("unresolved"))))
-      .when(!unread && Boolean(r.ci), (e) => e.child(div().flex_none().size(8).rounded(4).bg(CI(t)[r.ci] ?? t.dim).tooltip(`Checks ${r.ci}`)))
-      .when(!unread && !r.ci, (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(prMeta(r).split(" · ").pop() ?? "")));
+        .child(`${r.unresolved} thread${r.unresolved === 1 ? "" : "s"}`)))
+      .when(!unread && Boolean(ci), (e) => e.child(div().flex_none().size(7).rounded(4).bg(CI(t)[ci] ?? t.dim).tooltip(`Checks ${ci}`)));
   }
 
   // A chip that opens a list of choices; `active` colours it as set.
@@ -336,12 +343,14 @@ export class Panel {
     else if (this.error && !this.rows.length) add(div().p(8).text_size(12).text_color(t.ansi1).child(this.error));
     else if (!this.loaded) add(div().p(8).text_size(12).text_color(t.dim).child("Loading…"));
     else if (org && !orgName) add(div().p(8).text_size(12).text_color(t.dim).child("Open a GitHub checkout or configure a review organization."));
-    else if (!rows.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches." : "Nothing waiting on you here."));
-    else for (const [label, group] of this.groups()) {
-      add(this.groupHead(t, label, group.length));
-      for (const [repo, rows] of byRepo(group)) {
-        add(this.repoHead(t, repo));
-        for (const r of rows) add(this.row(t, r, keyOf(r) === this.sel), keyOf(r));
+    else {
+      const groups = this.groups();
+      if (!groups.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches." : "Nothing waiting on you here."));
+      else if (!groups.some((g) => !g.folded)) add(div().px(8).pt(8).pb(4).text_size(12).text_color(t.muted).child("Nothing needs your review. The rest is below."));
+      for (const g of groups) {
+        const open = this.isOpen(g);
+        add(this.groupHead(t, g, open));
+        if (open) for (const r of g.rows) add(this.row(t, r, keyOf(r) === this.sel), keyOf(r));
       }
     }
     // The stored or moved selection: put the row back on screen once, and keep the keyboard on it.
@@ -373,7 +382,7 @@ export class Panel {
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.load(cx); this.mine.refresh(cx); }).child("Refresh")))
       .child(h_flex().flex_none().mx(8).mt(8).p(2).gap(2).rounded(6).bg(t.chrome)
         .child(this.segment(t, "mine", `Mine ${this.mine.rows.filter((r) => !r.merged).length || ""}`.trim()))
-        .child(this.segment(t, "reviewing", `Review requests ${this.rows.length || ""}`.trim())))
+        .child(this.segment(t, "reviewing", `Review requests ${(this.quals.length ? this.rows.length : waitingOnMe(this.rows, this.members)) || ""}`.trim())))
       .child(div().flex_none().mx(8).mt(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.input)
         .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground)))
       .when(!mine, (e) => e.child(this.advancedRow(t, teams)))

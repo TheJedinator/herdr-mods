@@ -48,11 +48,12 @@ const CI = {
 //
 // A request counts when it names me or a configured team. Search the current repository,
 // or the configured organization outside a repository. Newest activity first.
-// -> [{ repo, number, title, author, draft, updated, url, branch, target, fork, ci, unresolved, why }]
+// -> [{ repo, number, title, author, bot, draft, approved, reviewedAt, pushedAt, updated, url, branch, target, fork, ci, unresolved, why }]
 const ROW = `... on PullRequest { number title isDraft createdAt updatedAt url headRefName baseRefName headRefOid baseRefOid isCrossRepository
-  additions deletions changedFiles
-  author { login } repository { nameWithOwner }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  additions deletions changedFiles reviewDecision
+  author { login __typename } repository { nameWithOwner }
+  mine: reviews(author: $me, last: 1) { nodes { submittedAt } }
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
   reviewThreads(first: 100) { nodes { isResolved } } }`;
 
 export async function queue(repo, { org, teams }) {
@@ -61,7 +62,7 @@ export async function queue(repo, { org, teams }) {
   const searches = [["you", "user-review-requested:@me"], ...teams.map((t) => [t.split("/").pop(), `team-review-requested:${t}`])];
   const fields = searches.map(([, q], i) =>
     `s${i}: search(query: ${JSON.stringify(`is:pr is:open archived:false ${q} ${scope} sort:updated-desc`)}, type: ISSUE, first: 100) { nodes { ${ROW} } }`);
-  const data = await graphql(repo, `query { ${fields.join("\n")} }`);
+  const data = await graphql(repo, `query($me: String!) { ${fields.join("\n")} }`, { me: await viewer(repo) });
   const rows = new Map();
   searches.forEach(([why], i) => {
     for (const p of data[`s${i}`]?.nodes ?? []) {
@@ -75,14 +76,39 @@ export async function queue(repo, { org, teams }) {
   return [...rows.values()].sort((a, b) => b.updated - a.updated);
 }
 
+const BOT = /\[bot\]$|^(dependabot|renovate)\b/i;
+
 function row(p, why) {
+  const commit = p.commits.nodes[0]?.commit;
   return {
     repo: p.repository.nameWithOwner, number: p.number, title: p.title, author: p.author?.login ?? "",
+    bot: p.author?.__typename === "Bot" || BOT.test(p.author?.login ?? ""), approved: p.reviewDecision === "APPROVED",
+    reviewedAt: Date.parse(p.mine?.nodes[0]?.submittedAt) || null, pushedAt: Date.parse(commit?.committedDate) || null,
     draft: p.isDraft, updated: Date.parse(p.updatedAt), url: p.url, branch: p.headRefName, target: p.baseRefName, head: p.headRefOid, baseSha: p.baseRefOid,
     created: Date.parse(p.createdAt), add: p.additions, del: p.deletions, files: p.changedFiles,
-    fork: Boolean(p.isCrossRepository), ci: CI[p.commits.nodes[0]?.commit?.statusCheckRollup?.state] ?? null,
+    fork: Boolean(p.isCrossRepository), ci: CI[commit?.statusCheckRollup?.state] ?? null,
     unresolved: p.reviewThreads.nodes.filter((t) => !t.isResolved).length, why,
   };
+}
+
+// The lowercase logins of the configured teams' members, or null when GitHub won't say.
+// Kept for a day: membership changes rarely and the queue reloads every minute.
+export async function teamMembers(repo, teams) {
+  if (!teams.length) return null;
+  const key = `review.members:${teams.join(",")}`;
+  try {
+    const kept = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (kept && Date.now() - kept.at < 86400000) return new Set(kept.logins);
+  } catch {}
+  try {
+    const logins = [];
+    for (const t of teams) {
+      const [org, slug] = t.split("/");
+      logins.push(...(await ghList(repo, `orgs/${org}/teams/${slug}/members?per_page=100`)).map((m) => m.login.toLowerCase()));
+    }
+    localStorage.setItem(key, JSON.stringify({ at: Date.now(), logins }));
+    return new Set(logins);
+  } catch { return null; }
 }
 
 // Any PRs matching `quals`, in `repo` or the configured organization.
@@ -90,7 +116,7 @@ function row(p, why) {
 export async function search(repo, quals, { org }) {
   if (!repo && !org) return [];
   const q = searchQuery(quals, repo ? `repo:${repo.repo}` : `org:${org}`);
-  const data = await graphql(repo, `query($q: String!) { search(query: $q, type: ISSUE, first: 100) { nodes { ${ROW} } } }`, { q });
+  const data = await graphql(repo, `query($q: String!, $me: String!) { search(query: $q, type: ISSUE, first: 100) { nodes { ${ROW} } } }`, { q, me: await viewer(repo) });
   return (data.search?.nodes ?? []).filter((p) => p?.number).map((p) => row(p, null));
 }
 
