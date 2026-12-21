@@ -55,11 +55,8 @@ function savedPanels() {
   return {};
 }
 
-// names: each toolbar button's width with its label (its padding, icon, gap and text at 12.5 px),
-// and with only its icon, so the squeeze makes room for Power Tools' extra buttons.
-const TOOL_WIDTH = { editor: 71, files: 64, search: 78, git: 54, changes: 86, prs: 62, worktrees: 100, diff: 62 };
-const TOOL_ICON_WIDTH = 32;
-const EDITOR_GAP = 4;
+const TOOL_SIZE = 28;
+const TOOL_GAP = 2;
 // The shown tab's diffr pane, if it has one.
 function diffPane() {
   const tab = spaces().find(p => p.active)?.tabs.find(c => c.active);
@@ -87,6 +84,7 @@ export default class Tabs extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "toggle-git") this.togglePanel("git", cx);
+        else if (command === "files") this.togglePanel("files", cx);
         else if (command === "review") this.togglePanel("prs", cx);
         else if (command === "worktrees") this.togglePanel("worktrees", cx);
         else if (command === "diff") this.toggleDiff(cx);
@@ -347,14 +345,24 @@ export default class Tabs extends View {
     const editor = Boolean(this.hasEditor && selected);
     const editorOpen = editor && allPanes.some(p => p.tab === selected && p.mod === "file-editor");
     const diffOn = Boolean(diffPane());
+    const openPanel = shownPanel(panel, body);
+    // names: Editor toggles a pane, Files/Search/Git/PRs/Worktrees switch the side panel,
+    // and Diff opens a pane. Icon buttons with tooltips keep the tab row quiet.
     const tools = [
-      editor && "editor",
-      enabled.includes("files") && "files",
-      search && "search",
-      enabled.includes("changes") && (git ? "git" : "changes"),
-      "prs",
-      "worktrees",
-      "diff",
+      editor && { id: "editor", label: editorOpen ? "Close file editor" : "File editor", icon: "mods/workspace-chrome/square-pen.svg", on: editorOpen,
+        click: () => this.editorAction(selected, "toggle-editor") },
+      enabled.includes("files") && { id: "files", label: "Files", icon: "mods/files/file.svg", on: openPanel === "files",
+        click: (_e, cx) => this.togglePanel("files", cx) },
+      search && { id: "search", label: "Search", icon: "mods/workspace-chrome/search.svg", on: openPanel === "search",
+        click: (_e, cx) => this.togglePanel("search", cx) },
+      enabled.includes("changes") && { id: "changes", label: git ? "Git" : "Changes", icon: "mods/changes/changes.svg", on: openPanel === "changes",
+        click: (_e, cx) => this.togglePanel("changes", cx) },
+      { id: "prs", label: "Pull requests", icon: "mods/review/review.svg", on: openPanel === "prs",
+        click: (_e, cx) => this.togglePanel("prs", cx) },
+      { id: "worktrees", label: "Worktrees", icon: "mods/workspace-chrome/git-branch.svg", on: openPanel === "worktrees",
+        click: (_e, cx) => this.togglePanel("worktrees", cx) },
+      { id: "diff", label: diffOn ? "Close diff" : "Diff", icon: "mods/workspace-chrome/git-compare.svg", on: diffOn,
+        click: (_e, cx) => this.toggleDiff(cx) },
     ].filter(Boolean);
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
@@ -365,14 +373,8 @@ export default class Tabs extends View {
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
-    // Keep room for the active tab before giving any of it to the panels.
-    // names: the widths are Power Tools' buttons (see TOOL_WIDTH), not only Files and Changes.
-    const gap = editor ? EDITOR_GAP : 0;
-    const panelWidths = tools.reduce((sum, tool) => sum + TOOL_WIDTH[tool], gap);
-    const iconWidths = tools.length * TOOL_ICON_WIDTH + gap;
-    const panelLabels = tabRoom >= 110 + panelWidths;
-    const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
-    const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
+    const toolsWidth = tools.length ? tools.length * TOOL_SIZE + (tools.length - 1) * TOOL_GAP : 0;
+    const tabWidth = tabRoom - toolsWidth;
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -440,16 +442,13 @@ export default class Tabs extends View {
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
     };
     this.syncPanel(space, panel, body, [...enabled, "prs", "worktrees"], cx);
-    // names: Editor toggles a pane, while Files, Search and Git switch the side panel through togglePanel().
-    const toolButton = (id, label, icon, on, click, tip) => h_flex().id(id).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-      .accessibility_label(label).when(Boolean(tip) || !panelLabels, el => el.tooltip(tip ?? label))
-      .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
-      .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-      .on_click(click).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
-    const panelButton = (id, label, icon) => {
-      const on = panel && !panel.hidden && body?.active === id;
-      return toolButton(`panel-${id}`, label, icon, on, (_e, cx) => this.togglePanel(id, cx));
-    };
+    const toolButton = (e) => h_flex().id(`tool-${e.id}`).size(TOOL_SIZE).flex_none().flex().items_center().justify_center().rounded(6)
+      .accessibility_label(e.label).tooltip(e.label)
+      .when(e.on, el => el.bg(t.selected).text_color(t.foreground))
+      .when(!e.on, el => el.text_color(t.muted))
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop).on_click((_e, cx) => e.click(_e, cx))
+      .child(svg(e.icon).size(15));
     const windowIcon = name => svg(`mods/power-tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
@@ -497,17 +496,9 @@ export default class Tabs extends View {
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
+      .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center().gap(TOOL_GAP)
+        .children(tools.map(toolButton)))
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        // names: Editor, then Files, Search and Git (Changes when the slot holds Herdr's own panel).
-        .when(panelIcons && editor, el => el.child(toolButton("toggle-editor", "Editor", "mods/workspace-chrome/square-pen.svg", editorOpen,
-          () => this.editorAction(selected, "toggle-editor"), editorOpen ? "Close this tab’s file editor" : "Open this tab’s file editor").mr(EDITOR_GAP)))
-        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-        .when(panelIcons && search, el => el.child(panelButton("search", "Search", "mods/workspace-chrome/search.svg")))
-        .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", git ? "Git" : "Changes", "mods/changes/changes.svg")))
-        .when(panelIcons, el => el.child(panelButton("prs", "PRs", "mods/review/review.svg")))
-        .when(panelIcons, el => el.child(panelButton("worktrees", "Worktrees", "mods/workspace-chrome/git-branch.svg")))
-        .when(panelIcons, el => el.child(toolButton("diff", "Diff", "mods/workspace-chrome/git-compare.svg", diffOn,
-          (_e, cx) => this.toggleDiff(cx), "Review this tab's changes in diffr")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
