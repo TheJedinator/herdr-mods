@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, ScrollHandle, Popover } from "gpui-base";
 import { focused, spaces, panes, theme, run, shared, setShared, notify, window, checking } from "herdr";
-import { repoAt, msg, ago, matcher, prFields } from "./lib.js";
+import { repoAt, msg, ago, matcher, prFields, prRef } from "./lib.js";
 import * as host from "./hosting.js";
 import { reviewScope, POLL_MS } from "./config.js";
 import { parse, rewrite, PICKERS, PEOPLE, picked, hasToken, toggle } from "./filters.js";
@@ -17,6 +17,7 @@ const SEL = "review.sel";
 const UNFOLDED = "review.unfolded"; // localStorage: triage groups the user opened (or folded: "-key")
 const queueKey = (repo) => `review.queue:${repo?.repo ?? "org"}`; // localStorage: the scope's last queue
 const keyOf = (r) => `${r.repo}#${r.number}`;
+const SEGMENTS = ["mine", "reviewing", "repo"];
 
 // The focused terminal's folder, on its space's machine.
 function here() {
@@ -38,20 +39,20 @@ export class Panel {
   constructor(view, cx) {
     this.view = view;
     this.rows = []; this.filter = ""; // the selected row is `sel`; `filter` is the input's words
-    this.seg = localStorage.getItem("review.segment") === "reviewing" ? "reviewing" : "mine";
+    this.seg = SEGMENTS.includes(localStorage.getItem("review.segment")) ? localStorage.getItem("review.segment") : "mine";
     this.mine = new MinePRs(this);
     this.quals = []; this.seq = 0; this.menu = null; // menu: the open picker's id
     this.advanced = false; // the filter pickers, folded away until asked for
     try { this.unfolded = new Set(JSON.parse(localStorage.getItem(UNFOLDED) ?? "[]")); } catch { this.unfolded = new Set(); }
-    this.texts = { mine: "", reviewing: "" };
+    this.texts = { mine: "", reviewing: "", repo: "" };
     this.seen = new Set(); // segments whose stored selection the next render should reveal
     this.scroll = ScrollHandle.new();
     try { this.saved = JSON.parse(localStorage.getItem(SEL) ?? "{}"); } catch { this.saved = {}; }
     this.sel = this.saved[this.seg] ?? null;
     if (this.sel) this.seen.add(this.seg);
-    this.input = InputState.new({ placeholder: "Filter" });
+    this.input = InputState.new({ placeholder: "Filter, or #123 to open a PR" });
     this.input.on("change", (_e, cx) => this.typed(this.input.value(), cx));
-    this.input.on("submit", (_e, cx) => this.open(this.current(), cx));
+    this.input.on("submit", (_e, cx) => this.submit(cx));
     this.dry = checking(); // `herdr-app check`: draw, but run no gh or git
     if (this.dry) return;
     cx.timer.every(60000, (cx) => { if (window()?.visible !== false) this.load(cx); });
@@ -75,7 +76,8 @@ export class Panel {
         const same = repo?.repo === this.repo?.repo;
         this.repo = repo;
         if (!same) this.reset(); // another scope: no row of the old one is the selection
-        if (!same && !this.quals.length) {
+        if (!same && this.seg === "repo") { this.rows = []; this.loaded = false; }
+        if (!same && !this.quals.length && this.seg === "reviewing") {
           // Draw this scope's last queue at once; the load below replaces it.
           try { this.rows = JSON.parse(localStorage.getItem(queueKey(repo)) ?? "[]"); this.loaded = this.rows.length > 0; } catch {}
           cx.notify();
@@ -96,7 +98,7 @@ export class Panel {
     try { localStorage.setItem(SEL, JSON.stringify(this.saved)); } catch {}
   }
 
-  // The filter box changed. Mine searches its own list; Reviewing hands qualified text to
+  // The filter box changed. Mine searches its own list; the other two hand qualified text to
   // GitHub after a pause in typing.
   typed(text, cx) {
     this.texts[this.seg] = text;
@@ -120,38 +122,67 @@ export class Panel {
     this.typed(text, cx);
   }
 
-  // Shows the other segment, with the text it was left with. Tab return keeps its selection.
+  // Shows another segment, with the text it was left with. Tab return keeps its selection.
+  // Review requests and This repo share the row list, so moving between them reloads it.
   switchSeg(key, cx) {
     if (key === this.seg) return;
+    const was = this.seg;
     this.seg = key;
     localStorage.setItem("review.segment", key);
     this.filter = ""; this.quals = [];
-    if (key === "reviewing") {
-      const { quals, words } = parse(this.texts.reviewing);
+    if (key !== "mine") {
+      const { quals, words } = parse(this.texts[key]);
       this.quals = quals; this.filter = words;
     }
     this.input.set_value(this.texts[key]);
     this.sel = this.saved[key] ?? null;
     if (this.sel) this.seen.add(key);
-    if (key === "reviewing" && this.quals.length) this.load(cx);
+    if (key === "repo" || (key === "reviewing" && (was === "repo" || this.quals.length))) {
+      this.rows = [];
+      try { if (key === "reviewing" && !this.quals.length) this.rows = JSON.parse(localStorage.getItem(queueKey(this.repo)) ?? "[]"); } catch {}
+      this.loaded = this.rows.length > 0;
+      this.load(cx);
+    }
     cx.notify();
   }
 
+  // The typed PR reference as a pull URL, or null. A bare number that a listed row carries
+  // is that row, not a jump.
+  jump() {
+    const text = this.input.value().trim();
+    if (!text) return null;
+    const n = /^#?(\d+)$/.exec(text)?.[1];
+    if (n && this.list().some((r) => String(r.number) === n)) return null;
+    return prRef(text, { repo: this.repo, org: this.scope?.org });
+  }
+
+  // Enter: a typed reference opens that PR; otherwise the row with the typed number, or the
+  // selected row.
+  submit(cx) {
+    const url = this.jump();
+    if (url) return this.openUrl(url);
+    const n = /^#?(\d+)$/.exec(this.input.value().trim())?.[1];
+    this.open((n && this.list().find((r) => String(r.number) === n)) || this.current(), cx);
+  }
+
+  openUrl(url) { run(openCommand(url)); }
+
   load(cx) {
     if (this.dry) return;
-    const seq = ++this.seq, repo = this.repo, quals = this.quals;
+    const seq = ++this.seq, repo = this.repo, quals = this.quals, browse = this.seg === "repo";
     this.loading = true; cx.notify();
     cx.spawn(async (cx) => {
       try {
         const scope = await reviewScope();
-        const [rows, members] = await Promise.all([
-          quals.length ? host.search(repo, quals, scope) : host.queue(repo, scope), host.teamMembers(repo, scope.teams)]);
+        const rows = browse ? (repo ? host.search(repo, quals, scope) : [])
+          : quals.length ? host.search(repo, quals, scope) : host.queue(repo, scope);
+        const [list, members] = await Promise.all([rows, host.teamMembers(repo, scope.teams)]);
         if (seq !== this.seq) return;
         this.scope = scope; this.members = members;
-        this.rows = rows; this.error = null; this.loaded = true;
-        if (!quals.length) {
-          localStorage.setItem(queueKey(repo), JSON.stringify(rows));
-          prefetch(rows.slice(0, 20)).catch(() => {});
+        this.rows = list; this.error = null; this.loaded = true;
+        if (!quals.length && !browse) {
+          localStorage.setItem(queueKey(repo), JSON.stringify(list));
+          prefetch(list.slice(0, 20)).catch(() => {});
         }
       } catch (e) { if (seq === this.seq) this.error = msg(e); }
       finally { if (seq === this.seq) { this.loading = false; cx.notify(); } }
@@ -195,6 +226,13 @@ export class Panel {
   // rows stay in one group, in GitHub's order.
   groups() {
     const rows = this.matching();
+    if (this.seg === "repo") {
+      const open = [], drafts = [], bots = [];
+      for (const r of rows) (r.bot ? bots : r.draft ? drafts : open).push(r);
+      return [{ key: "repo-open", label: this.quals.length ? "Search results" : "Open", rows: open },
+        { key: "repo-drafts", label: "Drafts", folded: true, rows: drafts },
+        { key: "repo-bots", label: "Bots", folded: true, rows: bots }].filter((g) => g.rows.length);
+    }
     if (this.quals.length) return rows.length ? [{ key: "results", label: "Search results", rows }] : [];
     return triage(rows, this.members);
   }
@@ -318,7 +356,7 @@ export class Panel {
       .child(h_flex().flex_1().min_w(0).gap(8).justify_end()
         .when(n > 0, (e) => e.child(div().id("rq-clear").text_size(10.5).text_color(t.dim).cursor_pointer()
           .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.setText(this.filter, cx)).child("Clear")))
-        .when(teams.length > 0, (e) => e.child(div().truncate().text_size(10.5).text_color(t.dim)
+        .when(teams.length > 0 && this.seg === "reviewing", (e) => e.child(div().truncate().text_size(10.5).text_color(t.dim)
           .child(`you + ${teams.map((x) => x.split("/").pop()).join(", ")}`))));
   }
 
@@ -335,6 +373,7 @@ export class Panel {
     this.follow(cx);
     const t = theme(), mine = this.seg === "mine";
     const rows = this.list();
+    const jump = this.jump();
     const { org: orgName, teams = [] } = this.scope ?? {};
     const org = !this.repo;
     const body = [], slots = [];
@@ -343,10 +382,12 @@ export class Panel {
     else if (this.error && !this.rows.length) add(div().p(8).text_size(12).text_color(t.ansi1).child(this.error));
     else if (!this.loaded) add(div().p(8).text_size(12).text_color(t.dim).child("Loading…"));
     else if (org && !orgName) add(div().p(8).text_size(12).text_color(t.dim).child("Open a GitHub checkout or configure a review organization."));
+    else if (this.seg === "repo" && org) add(div().p(8).text_size(12).text_color(t.dim).child("Focus a terminal in a GitHub checkout to browse its pull requests."));
     else {
       const groups = this.groups();
-      if (!groups.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches." : "Nothing waiting on you here."));
-      else if (!groups.some((g) => !g.folded)) add(div().px(8).pt(8).pb(4).text_size(12).text_color(t.muted).child("Nothing needs your review. The rest is below."));
+      if (!groups.length) add(div().p(8).text_size(12).text_color(t.dim).child(this.rows.length || this.quals.length ? "Nothing matches."
+        : this.seg === "repo" ? "No open pull requests in this repo." : "Nothing waiting on you here."));
+      else if (this.seg === "reviewing" && !groups.some((g) => !g.folded)) add(div().px(8).pt(8).pb(4).text_size(12).text_color(t.muted).child("Nothing needs your review. The rest is below."));
       for (const g of groups) {
         const open = this.isOpen(g);
         add(this.groupHead(t, g, open));
@@ -367,7 +408,7 @@ export class Panel {
           // The first arrow lands on a row: there is no selection to move from.
           const i = rows.findIndex((r) => keyOf(r) === this.sel);
           this.pick(i < 0 ? rows[0] : rows[e.key === "down" ? (i + 1) % n : (i + n - 1) % n]);
-        } else if (e.key === "enter") return this.open(this.current(), cx);
+        } else if (e.key === "enter") return this.submit(cx);
         else if (e.key === "escape" && this.advanced) this.advanced = false;
         else if (e.key === "escape" && this.texts[this.seg]) { this.input.set_value(""); this.typed("", cx); }
         else return;
@@ -376,15 +417,21 @@ export class Panel {
       .child(h_flex().h(38).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Pull requests"))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted)
-          .child(mine ? "across repos" : org ? (orgName ? `all of ${orgName}` : "") : this.repo.repo))
+          .child(mine ? "across repos" : org ? (orgName && this.seg === "reviewing" ? `all of ${orgName}` : "") : this.repo.repo))
         .when(mine ? this.mine.loading : this.loading, (e) => e.child(svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.dim).spin(900)))
         .child(div().id("rq-refresh").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.load(cx); this.mine.refresh(cx); }).child("Refresh")))
       .child(h_flex().flex_none().mx(8).mt(8).p(2).gap(2).rounded(6).bg(t.chrome)
         .child(this.segment(t, "mine", `Mine ${this.mine.rows.filter((r) => !r.merged).length || ""}`.trim()))
-        .child(this.segment(t, "reviewing", `Review requests ${(this.quals.length ? this.rows.length : waitingOnMe(this.rows, this.members)) || ""}`.trim())))
+        .child(this.segment(t, "reviewing", `To review ${(this.seg !== "repo" ? (this.quals.length ? this.rows.length : waitingOnMe(this.rows, this.members)) : "") || ""}`.trim()))
+        .child(this.segment(t, "repo", this.repo ? this.repo.repo.split("/").pop() : "This repo")))
       .child(div().flex_none().mx(8).mt(8).h(30).px(8).flex().items_center().rounded(6).border_1().border_color(t.input)
         .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground)))
+      .when(Boolean(jump), (e) => e.child(h_flex().id("rq-jump").flex_none().mx(8).mt(4).px(8).py(4).gap(6).items_center().rounded(6)
+        .cursor_pointer().bg(t.hover).hover((s) => s.bg(t.selected)).on_click(() => this.openUrl(jump))
+        .child(div().flex_none().text_size(11.5).text_color(t.muted).child("Open"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(jump.replace(/^https:\/\/[^/]+\//, "").replace("/pull/", "#")))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Enter"))))
       .when(!mine, (e) => e.child(this.advancedRow(t, teams)))
       .when(!mine && this.advanced, (e) => e.child(this.pickers(t)))
       .child(div().flex_1().min_h(0).relative().mt(4)

@@ -170,5 +170,19 @@ export function matcher(query, fields) {
   };
 }
 
+// A typed PR reference as a pull URL, or null: a pull link, "owner/repo#12", "repo#12" (in
+// the current repo's owner, else the org) or "#12" / "12" (in the current repo).
+export function prRef(text, { repo = null, org = "" } = {}) {
+  const raw = String(text ?? "").trim();
+  const link = /^https:\/\/([\w.-]+)\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)(?:[/?#].*)?$/i.exec(raw);
+  if (link) return `https://${link[1]}/${link[2]}/pull/${link[3]}`;
+  const m = /^(?:(?:([\w.-]+)\/)?([\w.-]+)#|#?)([1-9]\d*)$/.exec(raw);
+  if (!m) return null;
+  const host = repo?.host ?? "github.com";
+  if (!m[2]) return repo ? `https://${host}/${repo.repo}/pull/${m[3]}` : null;
+  const owner = m[1] ?? repo?.repo.split("/")[0] ?? org;
+  return owner ? `https://${host}/${owner}/${m[2]}/pull/${m[3]}` : null;
+}
+
 // A listed PR: its number (with or without "#"), title, author, repo and branch.
 export const prFields = (r) => `${r.number} #${r.number} ${r.title} ${r.author ?? ""} ${r.repo} ${r.branch ?? ""}`;

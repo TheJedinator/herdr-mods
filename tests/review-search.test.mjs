@@ -7,7 +7,7 @@ const hooks = registerHooks({ resolve(name, ctx, next) {
   return name === 'herdr' ? { shortCircuit: true, url: 'data:text/javascript,export const {exec} = globalThis.herdr' } : next(name, ctx);
 } });
 globalThis.herdr = { exec: async () => ({ code: 1, stdout: '', stderr: '' }) };
-const { matcher, prFields } = await import('../mods/review/lib.js');
+const { matcher, prFields, prRef } = await import('../mods/review/lib.js');
 hooks.deregister();
 delete globalThis.herdr;
 
@@ -50,4 +50,16 @@ test('a number in a title is found separately from the PR number', () => {
   assert.equal(hit('2222', row), true);
   assert.equal(hit('#9', row), true);
   assert.equal(hit('deposit', row), false);
+});
+
+test('a typed PR reference becomes a pull link; plain words and bare names do not', () => {
+  const here = { repo: { host: 'github.com', repo: 'acme/web' }, org: 'acme' };
+  assert.equal(prRef('#12', here), 'https://github.com/acme/web/pull/12');
+  assert.equal(prRef('12', here), 'https://github.com/acme/web/pull/12');
+  assert.equal(prRef('api#7', here), 'https://github.com/acme/api/pull/7');
+  assert.equal(prRef('other/api#7', here), 'https://github.com/other/api/pull/7');
+  assert.equal(prRef('https://github.com/a/b/pull/3/files', here), 'https://github.com/a/b/pull/3');
+  assert.equal(prRef('api#7', { org: 'acme' }), 'https://github.com/acme/api/pull/7');
+  assert.equal(prRef('#12', { org: 'acme' }), null, 'a bare number needs a repo');
+  for (const text of ['fix login', 'api7', 'api', '#0']) assert.equal(prRef(text, here), null, text);
 });

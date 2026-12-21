@@ -35,8 +35,10 @@ const natives = {
     run: binding('run'), shared: binding('shared'), setShared: binding('setShared'), notify: binding('notify'),
     setBadge: binding('setBadge'), window: () => ({ visible: true }), checking: () => false },
   './lib.js': { repoAt: binding('repoAt'), msg: e => String(e), ago: () => '1d',
-    matcher: (q) => (r) => !q || String(r.title).toLowerCase().includes(q.toLowerCase()), prFields: () => '' },
+    matcher: (q) => (r) => !q || String(r.title).toLowerCase().includes(q.toLowerCase()), prFields: () => '',
+    prRef: (text, { repo }) => { const n = /^#?(\d+)$/.exec(text.trim())?.[1]; return n && repo ? `https://github.com/${repo.repo}/pull/${n}` : null; } },
   './hosting.js': { queue: binding('queue'), search: binding('search'), teamMembers: async () => new Set(['me']) },
+  './open.js': { openCommand: (url, view = 'resume') => `open-${view}:${url}` },
   './config.js': { reviewScope: binding('reviewScope'), POLL_MS: 60000 },
   './filters.js': { parse: binding('parse'), rewrite: () => '', PICKERS: [], PEOPLE: [], picked: () => null, hasToken: () => false, toggle: () => '' },
   './mine-list.js': { MinePRs: class { constructor() { this.rows = []; } tick() {} refresh() {} list() { return []; } body() {} } },
@@ -114,7 +116,7 @@ test('each row names its author and size, and the segment counts only what waits
   f.panel.seg = 'reviewing'; f.panel.typed('', f.cx);
   const { words } = f.render();
   for (const want of ['me', '#1', '+3 −1', '1d']) assert.ok(words.includes(want), `missing ${want}`);
-  assert.ok(words.includes('Review requests 4'), 'the folded code-owner request is not counted');
+  assert.ok(words.includes('To review 4'), 'the folded code-owner request is not counted');
 });
 
 test('the selected PR and its scroll position come back after the panel is rebuilt', async () => {
@@ -200,4 +202,37 @@ test('unresolved threads are the one actionable reason and they open the convers
   assert.ok(ids.get(badge).endsWith('-3'), 'only #3 has unresolved threads');
   badge.click({}, f.cx);
   assert.deepEqual(opened, [[3, 'unresolved']]);
+});
+
+test('a typed number that no row carries opens that PR in this repo; a listed one opens its row', async () => {
+  const f = fixture();
+  services.focus = () => ({ space: 's', tab: 't', cwd: '/x' });
+  services.spaces = () => [{ id: 's', folder: '/x' }];
+  f.render(); await f.settle();
+  f.panel.seg = 'reviewing'; f.panel.typed('', f.cx);
+  const ran = [], opened = [];
+  services.run = (c) => ran.push(c);
+  f.panel.open = (pr) => opened.push(pr.number);
+  f.panel.setText('#77', f.cx);
+  assert.ok(f.render().words.includes('o/a#77'), 'the jump row names the PR it opens');
+  f.panel.submit(f.cx);
+  assert.deepEqual(ran, ['open-resume:https://github.com/o/a/pull/77']);
+  f.panel.setText('3', f.cx);
+  f.panel.submit(f.cx);
+  assert.deepEqual(opened, [3]);
+});
+
+test('This repo lists the shown repo\'s open PRs from a search, drafts and bots folded', async () => {
+  const f = fixture();
+  services.focus = () => ({ space: 's', tab: 't', cwd: '/x' });
+  services.spaces = () => [{ id: 's', folder: '/x' }];
+  services.search = async (repo, quals) => { assert.equal(repo.repo, 'o/a'); assert.deepEqual(quals, []);
+    return [row('o/a', 8, null, { author: 'x' }), row('o/a', 9, null, { draft: true }), row('o/a', 10, null, { bot: true })]; };
+  f.render(); await f.settle();
+  f.panel.switchSeg('repo', f.cx); await f.settle();
+  const { words } = f.render();
+  assert.deepEqual(words.filter(w => ['Open', 'Drafts', 'Bots'].includes(w)), ['Open', 'Drafts', 'Bots']);
+  assert.ok(words.includes('PR 8') && !words.includes('PR 9'));
+  f.panel.switchSeg('reviewing', f.cx); await f.settle();
+  assert.ok(f.render().words.includes('Asked of you'), 'review requests come back after browsing');
 });
