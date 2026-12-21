@@ -472,7 +472,7 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(imports - stdlib, set())
 
         expected = {
-            "agent-settings", "diffr", "my-picker", "my-side", "my-spaces",
+            "agent-settings", "diffr", "inbox", "inbox-status", "my-picker", "my-side", "my-spaces",
             "my-tabs", "my-worktrees", "power-tabs", "review", "space-launcher",
             "web-links",
         }

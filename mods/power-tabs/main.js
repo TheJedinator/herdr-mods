@@ -87,6 +87,7 @@ export default class Tabs extends View {
         else if (command === "files") this.togglePanel("files", cx);
         else if (command === "review") this.togglePanel("prs", cx);
         else if (command === "worktrees") this.togglePanel("worktrees", cx);
+        else if (command === "inbox") this.togglePanel("inbox", cx);
         else if (command === "diff") this.toggleDiff(cx);
         else if (this.hasEditor && (command === "toggle-editor" || command === "open-editor")) this.editorAction(focused()?.tab, command);
       }
@@ -361,6 +362,8 @@ export default class Tabs extends View {
         click: (_e, cx) => this.togglePanel("prs", cx) },
       { id: "worktrees", label: "Worktrees", icon: "mods/workspace-chrome/git-branch.svg", on: openPanel === "worktrees",
         click: (_e, cx) => this.togglePanel("worktrees", cx) },
+      findNode(body, "inbox") && { id: "inbox", label: "Inbox", icon: "mods/inbox/inbox.svg", on: openPanel === "inbox",
+        click: (_e, cx) => this.togglePanel("inbox", cx) },
       { id: "diff", label: diffOn ? "Close diff" : "Diff", icon: "mods/workspace-chrome/git-compare.svg", on: diffOn,
         click: (_e, cx) => this.toggleDiff(cx) },
     ].filter(Boolean);
@@ -441,7 +444,7 @@ export default class Tabs extends View {
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
     };
-    this.syncPanel(space, panel, body, [...enabled, "prs", "worktrees"], cx);
+    this.syncPanel(space, panel, body, [...enabled, "prs", "worktrees", "inbox"], cx);
     const toolButton = (e) => h_flex().id(`tool-${e.id}`).size(TOOL_SIZE).flex_none().flex().items_center().justify_center().rounded(6)
       .accessibility_label(e.label).tooltip(e.label)
       .when(e.on, el => el.bg(t.selected).text_color(t.foreground))

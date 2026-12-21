@@ -10,6 +10,7 @@
     { "title": "Toggle Git Panel", "command": "power-tabs.toggle-git", "group": "Panels", "words": "changes source control side panel show hide" },
     { "title": "Toggle Pull Requests Panel", "command": "power-tabs.review", "group": "Panels", "words": "prs review queue github side panel show hide" },
     { "title": "Toggle Worktrees Panel", "command": "power-tabs.worktrees", "group": "Panels", "words": "branches git side panel show hide" },
+    { "title": "Toggle Inbox Panel", "command": "power-tabs.inbox", "group": "Panels", "words": "inbox waiting slack agents side panel show hide" },
     { "title": "Toggle Diff Pane", "command": "power-tabs.diff", "group": "Panels", "words": "diffr changes compare show hide" },
     { "title": "Toggle File Editor", "command": "power-tabs.toggle-editor", "group": "Panels", "words": "edit file pane side show hide" }
   ]

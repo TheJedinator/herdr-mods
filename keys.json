@@ -88,7 +88,8 @@
     "cmd-alt-9": "agent.select:9",
     "cmd-shift-r": "power-tabs.review",
     "cmd-shift-g": "power-tabs.diff",
-    "cmd-shift-n": "mod.open:space-launcher"
+    "cmd-shift-n": "mod.open:space-launcher",
+    "cmd-alt-i": "power-tabs.inbox"
   },
   "terminal": {
     "cmd-f": "terminal.search",
