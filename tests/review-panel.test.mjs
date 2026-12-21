@@ -57,7 +57,7 @@ const { Panel } = await import('../mods/review/panel.js');
 hooks.deregister();
 
 const find = (node, hit) => { if (hit(node)) return node; for (const p of node.parts ?? []) { const found = find(p, hit); if (found) return found; } return null; };
-const row = (repo, number, why, extra = {}) => ({ repo, number, title: `PR ${number}`, url: `https://github.com/${repo}/pull/${number}`,
+const row = (repo, number, why, extra = {}) => ({ repo, number, title: `PR ${number}`, branch: `branch-${number}`, url: `https://github.com/${repo}/pull/${number}`,
   author: 'me', why, ci: null, unresolved: 0, ...extra });
 
 function fixture() {
@@ -92,6 +92,15 @@ test('Reviewing groups direct requests first, then each team, with a count on ea
   const { words } = f.render();
   const heads = words.filter(w => /^(FOR YOU|PAYMENTS|SEARCH RESULTS)/.test(w));
   assert.deepEqual(heads, ['FOR YOU', 'PAYMENTS', 'SEARCH RESULTS']);
+});
+
+test('Reviewing groups each request type by repo and shows the branch on each row', async () => {
+  const f = fixture();
+  f.render(); await f.settle();
+  f.panel.seg = 'reviewing'; f.panel.typed('', f.cx);
+  const { words } = f.render();
+  assert.deepEqual(words.filter(w => ['o/a', 'o/b', 'o/c'].includes(w)), ['o/a', 'o/c', 'o/b', 'o/a']);
+  for (const branch of ['branch-1', 'branch-2', 'branch-3', 'branch-4']) assert.ok(words.some(w => w.includes(branch)), `missing ${branch}`);
 });
 
 test('the selected PR and its scroll position come back after the panel is rebuilt', async () => {
