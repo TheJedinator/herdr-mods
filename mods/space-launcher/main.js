@@ -30,7 +30,7 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < WIDE;
 const here = () => spaces().find((s) => s.active)?.folder || home();
 
 const ROW = 28;
-const LIST_H = ROW * 10; // the list keeps its height as the filter narrows it
+const LIST_MAX = ROW * 10;
 
 export default class SpaceLauncher extends View {
   init(_props, cx) {
@@ -244,8 +244,7 @@ export default class SpaceLauncher extends View {
       .text_color(t.foreground);
   }
 
-  // One row per thing to start from. The list keeps its height, so choosing a row or
-  // narrowing the filter never moves the rest of the dialog.
+  // One row per thing to start from.
   startRows(t, cx) {
     const rows = this.rows();
     if (this.reading && !rows.length) return [div().h(ROW).px(8).items_center().text_size(12).text_color(t.dim).child("…")];
@@ -284,6 +283,8 @@ export default class SpaceLauncher extends View {
     const t = theme();
     if (this.overlay === null) return this.rail(t);
     const where = this.repo ? `worktree of ${this.repo.split("/").pop()}` : "no repo here: the space opens in the folder";
+    const rows = this.rows();
+    const listHeight = Math.min(LIST_MAX, Math.max(ROW, rows.reduce((sum, r) => sum + (r.kind === "header" ? 22 : ROW), 0)));
     return v_flex()
       .id("space-launcher")
       .track_focus(this.handle)
@@ -322,17 +323,16 @@ export default class SpaceLauncher extends View {
               cx.notify();
             })).child("Browse"))))
       // Start from
-      .child(v_flex().gap(5)
+      .when(Boolean(this.repo), (el) => el.child(v_flex().gap(5)
         .child(h_flex().items_center().text_size(11.5).text_color(t.dim)
           .child(div().flex_1().child("Start from"))
-          .when(!this.repo, (el) => el.child(div().text_size(11).child("no repo: opens the folder")))
-          .when(Boolean(this.repo && this.reading), (el) => el.child(div().text_size(11).child("reading…"))))
+          .when(this.reading, (e) => e.child(div().text_size(11).child("reading…"))))
         .child(this.field(t, this.filter))
-        .child(v_flex().h(LIST_H).min_h(0).flex_none().overflow_y_scrollbar().children(this.startRows(t, cx))))
+        .child(v_flex().h(listHeight).min_h(0).flex_none().overflow_y_scrollbar().children(this.startRows(t, cx)))))
       // Branch name
-      .child(v_flex().gap(5)
+      .when(Boolean(this.repo), (el) => el.child(v_flex().gap(5)
         .child(div().text_size(11.5).text_color(t.dim).child("Branch name"))
-        .child(this.field(t, this.branch)))
+        .child(this.field(t, this.branch))))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).text_size(12).child(this.error)))
       .child(h_flex().justify_end().gap(6).text_size(11).text_color(t.dim)
         .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
