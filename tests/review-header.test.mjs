@@ -83,6 +83,7 @@ test('existing github.com drafts keep their key; enterprise PRs with the same nu
 test('the header is two rows: identity then tabs, with the tools behind ⋯', () => {
   const r = arrived(review(), { reviewers: [{ login: 'bo', state: 'REQUESTED' }] });
   const root = r.render(cx);
+  assert.ok(text(root).includes('o/r#4'), 'the header names the PR repo');
   assert.equal(root.parts.filter(Boolean).length, 3, 'identity, tabs, body');
   const shown = ids(root);
   assert.ok(shown.has('rv-view-overview') && shown.has('rv-view-files') && shown.has('rv-view-threads'));
@@ -122,6 +123,7 @@ test('narrow drops the identity details and gives the guide the body instead of 
   wide.paneWidth = 1400; narrow.paneWidth = 640;
   assert.deepEqual(text(wide.identityRow(new Proxy({}, { get: () => '#123456' }))).filter((s) => s.includes('topic')), ['ana · topic → main']);
   assert.deepEqual(text(narrow.identityRow(new Proxy({}, { get: () => '#123456' }))).filter((s) => s.includes('topic')), []);
+  assert.ok(text(narrow.render(cx)).includes('o/r#4'), 'the repo stays in the narrow header');
   assert.ok(ids(narrow.render(cx)).has('rv-view-files'), 'tabs survive the narrow layout');
   narrow.showGuide = true; narrow.guide = { state: 'none' };
   const panel = narrow.guidePanel(new Proxy({}, { get: () => '#123456' }), true);

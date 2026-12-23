@@ -932,7 +932,7 @@ export class Review {
     const status = this.busy ? `${this.busy}…` : this.pr?.merged ? "Merged" : this.pr && !this.pr.open ? "Closed" : this.pr?.status;
     const primary = this.pr?.open && !this.pr.mine ? this.submitMenu(t) : this.mergeAction(t);
     return h_flex().h(40).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().text_color(t.accent).text_size(12).child(`#${r.number}`))
+      .child(div().flex_none().text_color(t.accent).text_size(12).child(`${r.repo}#${r.number}`))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().min_w(0).truncate().font_semibold().child(d?.title ?? r.title ?? `${r.repo}#${r.number}`))
         .when(room && Boolean(where), (e) => e.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(where))))

@@ -115,8 +115,11 @@ test('each row names its author and size, and the segment counts only what waits
   f.render(); await f.settle();
   f.panel.seg = 'reviewing'; f.panel.typed('', f.cx);
   const { words } = f.render();
-  for (const want of ['me', '#1', '+3 −1', '1d']) assert.ok(words.includes(want), `missing ${want}`);
+  for (const want of ['me', 'o/a', '#1', '+3 −1', '1d']) assert.ok(words.includes(want), `missing ${want}`);
   assert.ok(words.includes('To review 4'), 'the folded code-owner request is not counted');
+  f.panel.repo = null;
+  f.panel.rows = f.prs.filter(r => r.why === 'you');
+  assert.ok(f.render().words.includes('o/a'), 'across repos, each row names its full repo');
 });
 
 test('the selected PR and its scroll position come back after the panel is rebuilt', async () => {
@@ -231,8 +234,15 @@ test('This repo lists the shown repo\'s open PRs from a search, drafts and bots 
   f.render(); await f.settle();
   f.panel.switchSeg('repo', f.cx); await f.settle();
   const { words } = f.render();
-  assert.deepEqual(words.filter(w => ['Open', 'Drafts', 'Bots'].includes(w)), ['Open', 'Drafts', 'Bots']);
+  assert.deepEqual(words.filter(w => ['Open', 'Too big', 'Drafts', 'Bots'].includes(w)), ['Open', 'Drafts', 'Bots']);
   assert.ok(words.includes('PR 8') && !words.includes('PR 9'));
+  services.search = async () => [row('o/a', 11, null, { add: 900, del: 200 })];
+  f.panel.switchSeg('reviewing', f.cx); await f.settle();
+  f.panel.switchSeg('repo', f.cx); await f.settle();
+  const big = f.render().words;
+  assert.ok(big.includes('Too big') && !big.includes('PR 11'));
+  find(f.render().el, (n) => ids.get(n) === 'rq-group-repo-big').click({}, f.cx);
+  assert.ok(f.render().words.includes('PR 11'));
   f.panel.switchSeg('reviewing', f.cx); await f.settle();
   assert.ok(f.render().words.includes('Asked of you'), 'review requests come back after browsing');
 });

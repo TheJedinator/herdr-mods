@@ -10,6 +10,7 @@ import { test } from 'node:test';
 let root;
 const run = (cmd, args, cwd) => {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' } });
+  if (r.error) throw new Error(`cannot run ${cmd}: ${r.error.message}`);
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 };
 globalThis.herdr = {
@@ -22,6 +23,7 @@ const hooks = registerHooks({ resolve(name, ctx, next) {
   return name === 'herdr' ? { shortCircuit: true, url: `data:text/javascript,export const {${names}} = globalThis.herdr` } : next(name, ctx);
 } });
 const { checkout, worktreeOf } = await import('../mods/review/checkout.js');
+const { repoAt } = await import('../mods/review/lib.js');
 hooks.deregister();
 
 function fixture(t) {
@@ -75,4 +77,11 @@ test("a fork's PR gets a local pr-N branch at the pull head with no upstream", a
 
 test('without a clone and with the pick cancelled, nothing is made', async () => {
   assert.equal(await checkout({ repo: 'o/r', number: 1, branch: 'feat', fork: false, target: 'main', clone: null, on: null }), null);
+});
+
+test('a folder that no longer exists is not a repo, not an error', async t => {
+  const { git, clone } = fixture(t);
+  git(clone, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  assert.equal(await repoAt(join(root, 'deleted-worktree'), null), null);
+  assert.equal((await repoAt(clone, null))?.repo, 'o/r');
 });

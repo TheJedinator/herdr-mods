@@ -1,5 +1,8 @@
 // Review requests by what they ask of me. The open groups are the ones worth reading now;
 // the folded ones only count, because a team request reaches everyone the code owners name.
+const BIG_LINES = 1000;
+export const tooBig = (r) => (r.add ?? 0) + (r.del ?? 0) > BIG_LINES;
+
 export const BUCKETS = [
   { key: "again", label: "Back to you", hint: "New commits since your review" },
   { key: "you", label: "Asked of you", hint: "Requested from you by name" },
@@ -8,6 +11,7 @@ export const BUCKETS = [
   { key: "waiting", label: "Waiting on author", hint: "You reviewed; nothing new since", folded: true },
   { key: "failing", label: "Failing checks", hint: "Not ready for review", folded: true },
   { key: "approved", label: "Already approved", hint: "Someone approved it", folded: true },
+  { key: "big", label: "Too big", hint: "Over 1,000 changed lines: needs a reason or is mechanical", folded: true },
   { key: "drafts", label: "Drafts", folded: true },
   { key: "bots", label: "Bots", hint: "Dependency and automation updates", folded: true },
 ];
@@ -16,6 +20,7 @@ export const BUCKETS = [
 export function bucket(r, members) {
   if (r.bot) return "bots";
   if (r.draft) return "drafts";
+  if (tooBig(r)) return "big";
   if (r.ci === "failed" && r.why !== "you") return "failing";
   if (r.reviewedAt) return r.pushedAt > r.reviewedAt ? "again" : "waiting";
   if (r.why === "you") return "you";

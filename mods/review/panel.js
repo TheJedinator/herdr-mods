@@ -7,7 +7,7 @@ import { reviewScope, POLL_MS } from "./config.js";
 import { parse, rewrite, PICKERS, PEOPLE, picked, hasToken, toggle } from "./filters.js";
 import { MinePRs } from "./mine-list.js";
 import { prefetch } from "./clones.js";
-import { triage, waitingOnMe } from "./triage.js";
+import { triage, waitingOnMe, tooBig } from "./triage.js";
 import { stackOrder, stackInfo } from "./stacks.js";
 import { openCommand } from "./open.js";
 
@@ -228,9 +228,10 @@ export class Panel {
   groups() {
     const rows = this.matching();
     if (this.seg === "repo") {
-      const open = [], drafts = [], bots = [];
-      for (const r of rows) (r.bot ? bots : r.draft ? drafts : open).push(r);
+      const open = [], big = [], drafts = [], bots = [];
+      for (const r of rows) (r.bot ? bots : r.draft ? drafts : tooBig(r) ? big : open).push(r);
       return [{ key: "repo-open", label: this.quals.length ? "Search results" : "Open", rows: open },
+        { key: "repo-big", label: "Too big", folded: true, rows: big },
         { key: "repo-drafts", label: "Drafts", folded: true, rows: drafts },
         { key: "repo-bots", label: "Bots", folded: true, rows: bots }].filter((g) => g.rows.length);
     }
@@ -294,7 +295,7 @@ export class Panel {
   row(t, r, sel, depth = 0) {
     const unread = r.unresolved > 0;
     const stack = this.stacks?.get(r.url);
-    const where = this.repo ? null : r.repo.split("/").pop();
+    const where = this.repo ? null : r.repo;
     const size = r.add != null ? `+${r.add} −${r.del}` : null;
     const ci = r.ci && r.ci !== "success" ? r.ci : null;
     return h_flex().id(`rq-${r.repo}-${r.number}`).flex_none().pr(8).pl(8 + 14 * depth).py(6).gap(8).items_center().rounded(6).cursor_pointer()

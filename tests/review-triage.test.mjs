@@ -17,6 +17,9 @@ test('each request lands in the one group that says what it asks of me', () => {
     [{ approved: true }, 'approved'],
     [{ draft: true, why: 'you' }, 'drafts'],
     [{ bot: true, why: 'you' }, 'bots'],
+    [{ add: 1000, del: 0, why: 'you' }, 'you'],
+    [{ add: 900, del: 101, why: 'you' }, 'big'],
+    [{ add: 1500, del: 600 }, 'big'],
   ];
   for (const [extra, want] of cases) assert.equal(bucket(pr(extra), team), want, JSON.stringify(extra));
 });

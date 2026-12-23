@@ -50,15 +50,17 @@ export async function sshHostName(alias, on) {
 // The GitHub repo around a folder: its main checkout and owner/name, or null when the folder
 // isn't a git repo with a GitHub origin.
 export async function repoAt(folder, on) {
-  const top = await git(folder, ["rev-parse", "--show-toplevel"], on);
-  if (!top.ok) return null;
-  const common = await gitOrThrow(top.out, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
-  const main = common.endsWith("/.git") ? common.slice(0, -5) : top.out;
-  const remote = parseRemote((await git(top.out, ["remote", "get-url", "origin"], on)).out);
-  if (!remote) return null;
-  if (remote.ssh) remote.host = await sshHostName(remote.host, on);
-  if (!/github/i.test(remote.host)) return null;
-  return { top: top.out, main, on, host: remote.host, repo: remote.repo, name: remote.repo.split("/").pop() };
+  try {
+    const top = await git(folder, ["rev-parse", "--show-toplevel"], on);
+    if (!top.ok) return null;
+    const common = await gitOrThrow(top.out, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
+    const main = common.endsWith("/.git") ? common.slice(0, -5) : top.out;
+    const remote = parseRemote((await git(top.out, ["remote", "get-url", "origin"], on)).out);
+    if (!remote) return null;
+    if (remote.ssh) remote.host = await sshHostName(remote.host, on);
+    if (!/github/i.test(remote.host)) return null;
+    return { top: top.out, main, on, host: remote.host, repo: remote.repo, name: remote.repo.split("/").pop() };
+  } catch { return null; }
 }
 
 // Runs gh, trying the usual install folders when PATH doesn't have it. Only a program that
